@@ -14,6 +14,8 @@
 #include "rhythmer/engine/print_player.h"
 #include "rhythmer/engine/audio_player.h"
 #include "rhythmer/engine/effects.h"
+#include "rhythmer/engine/flex_shapes.h"
+#include "rhythmer/engine/stock_comp.h"
 #include "rhythmer/engine/pad_fx_info.h"
 #include "rhythmer/engine/punch.h"
 #include "rhythmer/engine/render_pool.h"
@@ -282,6 +284,12 @@ public:
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
+    // Issue 40: the tracks whose mute or solo waits for its step (Rec quantize's Q, a bit each), and a kit track's
+    // pads whose mute waits (a bit each, 64 to a word).
+    uint32_t mutes_waiting() const { return mute_waits_now.load(std::memory_order_relaxed); }
+    uint64_t pad_mutes_waiting(unsigned track, unsigned word) const {
+        return pad_waits_now[track % track_count][word % pad_wait_words].load(std::memory_order_relaxed);
+    }
     bool punching() const { return punch_on.load(std::memory_order_relaxed); }
     EffectKind pad_fx_kind(unsigned track, unsigned pad, unsigned slot) const { // for tests
         return (*pad_fx)[track % track_count][pad % sampler_pads][slot % pad_slots].kind();
@@ -289,6 +297,40 @@ public:
     float compression() const { return comp.reduction_db(); } // dB the master compressor takes off now
     void compressor_activity(float& level_db, float& reduce_db) { comp.take_activity(level_db, reduce_db); } // the page's picture
     unsigned flex_playing() const { return flex_now.load(std::memory_order_relaxed); } // Flex Beat's pad playing, 0 Empty
+    // Flex Beat as the stock MPC Sample's (engine/flex_shapes.h) in place of Rhythmer's: its fifteen shapes, picks taken at
+    // the bar, One Shot for the bar. For an app replaying the stock app (sample-purist's Purist); called once, before
+    // the first block is rendered (it makes the shapes' history).
+    void use_stock_flex() { if (!stock_flex && !is_lean) stock_flex = std::make_unique<FlexShapes>(); }
+    // The stock app's Note Repeat (sample-purist's Purist): its hits on the pattern's grid, swung by Time Correct's
+    // swing and moved by its shift (Command Repeat 6 and 7), 75 % of a step long. Set once, before playing.
+    void use_stock_repeat() { stock_repeat = true; }
+    // The stock app's metronome (sample-purist's Purist): a 1 ms pulse, 1.0 on the bar's first beat and 0.6 on the
+    // others, times the level as its Metro Vol (hundredths v: 40 log10 v + 6 dB). Set once, before playing.
+    void use_stock_click() { stock_click = true; }
+    // MIDI clock in as the stock app follows it (sample-purist's Purist): a sequencer behind the pulses let through
+    // catches up at once, at the start too, not only when more than four pulses behind. Set once, before playing.
+    void use_stock_sync() { stock_sync = true; }
+    // A pattern launched while playing takes over when the one playing ends, not at the next bar (the stock app's
+    // sequences, sample-purist's Purist). Set once, before playing.
+    void use_stock_launch() { stock_launch = true; }
+    // The song's mixdown as the stock app's (sample-purist's Purist): its tail `frames` long at 44.1 kHz, silent or not,
+    // in place of on until the mix falls silent. Set once, before playing.
+    void use_stock_song_tail(uint32_t frames) { stock_song_tail = frames; }
+    // A kit's pads as the stock MPC Sample app plays them (engine/stock_pad.h, SamplerEngine::set_stock()), and the
+    // stock app's Knob FX insert (Project::stock_knob) on each kit as it leaves its engine. For sample-purist's Purist;
+    // called once, before the first block is rendered.
+    void use_stock_pads();
+    // The Compressor as the stock MPC Sample app's (engine/stock_comp.h) in place of `comp`, with the project's values
+    // (Project::stock_comp; none in the file: as off). For sample-purist's Purist; called once, before the first block
+    // is rendered. Command Compressor 16 + 2k and 17 + 2k: value k's float bits, low then high 16 (k: Attack, Release,
+    // Amount, In Boost, Color, Bypass; the second sets it).
+    void use_stock_comp();
+    bool stock_comp_on() const { return stock_comp != nullptr; }
+    // Its page's meters: n 0-1 the input's peaks (left, right), 2-3 the output's, falling 60 dB a second; 4 the gain
+    // taken, the lowest of the last block (1: none).
+    float stock_comp_meter(unsigned n) const { return n < 5 ? comp_meter[n].load(std::memory_order_relaxed) : 0.0f; }
+    bool stock_pads_on() const { return stock_pads; }
+    bool stock_flex_on() const { return stock_flex != nullptr; }
     unsigned live_punches() const { return live_on.load(std::memory_order_relaxed); }  // Pad FX: a bit a live slot sounding
     unsigned kept_punches() const { return kept_on.load(std::memory_order_relaxed); }  // pad-fx C: a bit a kept slot sounding
     bool song_playing() const { return in_song.load(std::memory_order_relaxed); }
@@ -432,7 +474,7 @@ private:
     // frame, kept for the track's job to make at that frame (play_calls()).
     struct EngineCall {
         enum class Op : uint8_t { NoteOn, NoteOff, Slide, Param, Wheel, Pressure, Mod, PlayPad, Audition, MovePad, RestorePad,
-                                  RestorePads, PadFxParam, Bend, Control, PadMute };
+                                  RestorePads, PadFxParam, Bend, Control, PadMute, AllOff };
         Op op = Op::NoteOn;
         bool live = false; // manual Break performance; distinct from pattern gates
         bool flag = false;  // Slide: glide; PadMute: fade (Mute Audio)
@@ -460,6 +502,11 @@ private:
         Arp arp;
         NoteRepeat repeat;
         SamplerEngine sampler;
+        stock::Filter stock_knob;            // use_stock_pads(): the stock app's Knob FX filter (HP, LP or BP Filter) on the kit
+        Effect stock_knob_effect;            // use_stock_pads(): Rhythmer's stand-in for its other Knob FX effects
+        bool stock_knob_fed = false;         // a pad went into the insert this block
+        struct StockKnobBuffer { float l[block] {}, r[block] {}; };
+        std::unique_ptr<StockKnobBuffer> stock_knob_io; // use_stock_pads(): the pads through it, this block
         MidiEngine midi; // silent: a MIDI track (docs/MIDI_TRACKS.md)
         PluginEngine plugin;             // a PLUGIN track: the rack's plug-in for `plugin_entry`
         uint8_t plugin_entry = no_plugin;
@@ -503,6 +550,17 @@ private:
         struct Lock { int16_t param = -1; uint8_t pad = 0; uint32_t left = 0; };
         std::array<Lock, 16> locks {};
         unsigned locks_on = 0;
+        // Motion's ramps playing: a lane going in a line from `a` at tick `from` to `b` at `to`, and its value last set.
+        struct Ramp { int16_t param = -1; uint8_t pad = 0; uint32_t from = 0, to = 0; int16_t a = 0, b = 0; int32_t last = 0; };
+        std::array<Ramp, motion_ramps_at_once> ramps {};
+        unsigned ramps_on = 0;
+        bool ramps_stale = false; // its pattern changed, came again or moves (a launch, a song clip, Play, an edit): the ramps afresh (play_motion)
+        // What it plays and from where: written only through these, which mark its ramps stale (play_motion works
+        // them out afresh where it plays next), so no change of pattern or start leaves the last one's ramps running.
+        void set_pattern(uint8_t to) { pattern = to; ramps_stale = true; }
+        void set_start(uint32_t tick) { start = tick; ramps_stale = true; }
+        void set_pattern(uint8_t to, uint32_t tick) { set_pattern(to); set_start(tick); }
+        uint32_t motion_at = UINT32_MAX; // the tick Motion played last: one not after it is a jump (ramps worked out afresh)
         float buffer[block] {};
         float left[block] {}, right[block] {};
         float knob_pad_l[block] {}, knob_pad_r[block] {}; // a kit's pads under Knob FX, as the sampler left them (knob_pad_fed)
@@ -570,6 +628,7 @@ private:
     void engine_wheel(Slot& slot, float value);
     void engine_bend(Slot& slot, float value); // -1..1
     void engine_pressure(Slot& slot, int key, float value);
+    void press_key(unsigned t, Slot& slot, unsigned key, int value, uint64_t at); // and a MIDI track's PRESSURE out
     void make_call(unsigned t, Slot& slot, const EngineCall& call); // one kept call, now
     void render_engine(unsigned t, Slot& slot, unsigned at, unsigned frames); // the engine's frames [at, at + frames)
     void play_calls(unsigned t, Slot& slot, unsigned frames);   // the engine over the whole block, each call at its frame
@@ -583,7 +642,8 @@ private:
     void load_state(const Project& project, bool keep_loops = false); // all but the patterns (keep_loops: the same project at a new rate)
     void run_late(Slot& slot, unsigned frames);       // a swung arp note, when its time comes
     void repeat_step(Slot& slot, int32_t length);     // Note Repeat: every pad held, together
-    void arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate); // Seq Record: a repeat into the pattern
+    void arp_write(unsigned t, Slot& slot, int key, int velocity, unsigned rate, unsigned gate, int32_t offset = 0); // Seq Record: a repeat into the pattern
+    void stock_repeat_tick(unsigned t, Slot& slot, unsigned rate);
     bool clock_free(const Slot& slot) const;          // no other track repeats or arpeggiates on the shared clock
     bool arp_live() const;                            // keys held under Note Repeat or the arp, or a swung step to come
     unsigned next_late() const;                       // frames to the next swung step (~0u: none)
@@ -643,13 +703,32 @@ private:
     uint16_t scene_tempo = 0; // a scene's tempo waiting for the bar its patterns launch on (0 none)
     uint16_t scene_mute_set = 0, scene_mute_on = 0; // a scene's mutes waiting for that bar: the tracks, those muted
     void scene_mutes_now(); // and now
+    // Issue 40: mutes pressed while playing with Rec quantize on wait for the next step of the track's Q (the
+    // command's position, in ticks): tracks' mutes and solos (the tracks, and on or off) and kit pads' mutes (a bit a
+    // pad), each track's due on one tick (wait_due), set there (mutes_due()) or on Stop.
+    static constexpr unsigned pad_wait_words = (sampler_pads + 63) / 64;
+    uint16_t mute_wait_set = 0, mute_wait_on = 0, solo_wait_set = 0, solo_wait_on = 0;
+    std::array<std::array<uint64_t, pad_wait_words>, track_count> pad_wait_set {}, pad_wait_on {};
+    std::array<uint32_t, track_count> wait_due {}, wait_grid {};
+    uint16_t pad_waits = 0; // the tracks with a pad's mute waiting
+    bool waits_on(unsigned t) const { return ((mute_wait_set | solo_wait_set | pad_waits) >> (t % track_count)) & 1; }
+    bool mute_waits(uint32_t grid) const { return running && grid != 0; }
+    void wait_for(unsigned t, uint32_t grid);   // the track's waits due on the next multiple of `grid`
+    void mutes_due(int track = -1);             // what waits on the track (-1: every track), now
+    void publish_mute_waits();
+    void pad_mute_now(Slot& slot, unsigned pad, bool on); // a kit pad's mute as set, at once
     // Roadmap P5: the song's tempo lane where the song plays now (0: none, or not the song), worked out each tick.
     uint16_t lane_tempo = 0;
     void follow_lane();
+    // The leading pattern's own tempo changes where it plays now (Pattern::tempos: the stock app's sequence made from
+    // its Song), under BPM per pattern; 0: none. Worked out each tick outside the song.
+    uint16_t pattern_lane = 0;
+    void follow_pattern_tempo();
     double tick_samples(uint32_t at) const;
     double ticks_frames(uint32_t from, uint32_t to) const;
     // Motion's points on ticks [from, to) of the pattern as played; `top` the pass's first tick (lanes start again).
     void play_motion(unsigned track, Slot& slot, const Pattern& pattern, uint32_t from, uint32_t to, bool top);
+    void reseed_ramps(unsigned track, Slot& slot, const Pattern& pattern, uint32_t at); // after ramps_stale
     // Elektron's per track direction (model/step_order.h): what tick `at` of a loop plays, the loop's steps from
     // `base` (written ticks) up to `end` (as played), on pass `pass`; `lane` a kit lane's key + 1 (0 the pattern).
     DirectedTick directed(unsigned track, const Pattern& pattern, uint32_t at, uint32_t end, uint32_t base, uint32_t pass, unsigned lane = 0) const;
@@ -804,6 +883,8 @@ private:
     void mtc_place(double seconds); // the song (or the patterns playing) to where `seconds` falls at the tempo playing now
     void mtc_off();
     void clips_at_bar(bool force);    // the song's clips for song_bar_now (a clip from where it stands in the bar)
+    void clip_ends();                 // issue 85: a clip cut short lets go where it ends (song_bar_now the bar after it)
+    void let_go(unsigned t);          // what track t plays goes to its release now, one-shots too (as a double Stop)
     double quarter_samples() const { return tick_length() * ticks_per_quarter; }
     void follow_tempo();  // the tempo now: the global one, or the lead pattern's own (BPM per pattern)
     bool skipped(Slot& slot, unsigned key, uint32_t tick);
@@ -862,6 +943,9 @@ private:
     float* live_stems = nullptr;                // audio thread: set_live_stems()'s rows
     void take_stems(unsigned frames);
     void silence_live_stems() { if (live_stems) std::fill(live_stems, live_stems + size_t(StemRing::stem_count) * 2 * block, 0.0f); }
+    std::atomic<bool> recall_mix {false}; // RecallMix
+    uint32_t ring_key = ~0u;              // audio thread: the source the ring heard last block
+    float ring_l[block] {}, ring_r[block] {};
     std::atomic<unsigned> source_now {1};
     std::atomic<unsigned> source_track {0};
     std::atomic<bool> source_post {true};
@@ -915,6 +999,29 @@ private:
     double flex_left = 0; // samples of its bar left
     void start_flex();
     std::atomic<unsigned> flex_now {0};
+    std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
+    bool stock_repeat = false;               // use_stock_repeat()
+    bool stock_click = false;                // use_stock_click()
+    bool stock_sync = false;                 // use_stock_sync()
+    bool stock_launch = false;               // use_stock_launch()
+    uint32_t stock_song_tail = 0;            // use_stock_song_tail()
+    float click_accent = 1.0f;               // its pulse's height on this beat
+    unsigned click_pulse = 0;                // its frames still to come
+    uint8_t repeat_swing = 50;               // its swing, 50..75
+    int16_t repeat_shift = 0;                // its shift, ticks
+    std::unique_ptr<stock::ColorCompressor> stock_comp; // use_stock_comp()
+    Project::StockComp stock_comp_values {};            // the project's, under use_stock_comp()
+    float stock_comp_rate = 0;                          // the rate it was prepared for
+    uint16_t stock_comp_low = 0;                        // a value's low 16 bits, until its high ones come
+    std::array<std::atomic<float>, 5> comp_meter {}; // stock_comp_meter()
+    std::array<float, 4> comp_peaks {};
+    void stock_comp_apply();
+    bool stock_pads = false;                // use_stock_pads()
+    Project::StockKnob stock_knob {};       // the project's, under use_stock_pads()
+    float stock_knob_rate = 0;              // the rate its filters were set for
+    uint16_t stock_knob_low = 0;            // a value's low 16 bits, until its high ones come
+    void stock_knob_setup();                // its filters started (states cleared) and its effects set
+    void stock_knob_apply();                // its values: the filters aim there, the effects take them
     PendingPunch pending;
     bool song_recording = false, punch_from_song = false, live_punch = false;
     uint32_t song_punch_until = 0; // the tick a song punch lets go
@@ -1174,6 +1281,8 @@ private:
     std::atomic<unsigned> kept_on {0}; // pad-fx C
     std::array<std::atomic<uint32_t>, track_count> follows_now {}; // roadmap P5
     std::atomic<uint32_t> stopped_now {0};
+    std::atomic<uint32_t> mute_waits_now {0};
+    std::array<std::array<std::atomic<uint64_t>, pad_wait_words>, track_count> pad_waits_now {};
 };
 
 } // namespace rhythmer

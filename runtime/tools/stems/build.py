@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 """Build the stem separator Rhythmer runs beside itself (src/rhythmer/shell/stems.h):
 
   rhythmer-stems         tools/stems/stems_engine.c, Rhythmer's own, on SpleeterRT's

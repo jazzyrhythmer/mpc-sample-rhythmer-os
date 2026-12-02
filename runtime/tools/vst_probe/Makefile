@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # vst_probe, a command-line VST3 / VST2 host for the MPC on Rhythmer's plug-in
 # code (src/rhythmer/plugin/). Run from the repository root inside Rhythmer's
 # build image after Rhythmer's own build: it reuses its JUCE objects, hosting

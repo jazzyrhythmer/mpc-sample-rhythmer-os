@@ -112,6 +112,9 @@ struct MasterState {
     std::array<int16_t, 3> knob_a {}, knob_b {}; // Knob FX C: its two settings and the fader's place between them
     uint8_t knob_morph = 0;
     MasterComp compressor {};
+    Project::StockComp stock_comp {}; // the stock app's Compressor (sample-purist's Purist)
+    Project::StockPadFx stock_pad_fx {}; // the stock app's Pad FX values (sample-purist's Purist)
+    Project::StockKnob stock_knob {};    // the stock app's Knob FX insert (sample-purist's Purist)
     PadFxParams pad_fx {};
     FlexSettings flex {};
     uint8_t punch_depth = 0, punch_snap = 0, punch_tail = 0;
@@ -124,7 +127,8 @@ struct MasterState {
         return knob_choice == o.knob_choice && knob_kind == o.knob_kind && knob_bypass == o.knob_bypass && knob_params == o.knob_params
             && knob_a == o.knob_a && knob_b == o.knob_b && knob_morph == o.knob_morph
             && c.on == d.on && c.color == d.color && c.attack == d.attack && c.release == d.release && c.amount == d.amount && c.boost == d.boost
-            && c.sidechain == d.sidechain && c.key == d.key && c.key_pad == d.key_pad
+            && c.sidechain == d.sidechain && c.key == d.key && c.key_pad == d.key_pad && stock_comp == o.stock_comp && stock_pad_fx == o.stock_pad_fx
+            && stock_knob == o.stock_knob
             && pad_fx == o.pad_fx && flex.mode == o.flex.mode && flex.mix == o.flex.mix && flex.quantize == o.flex.quantize
             && punch_depth == o.punch_depth && punch_snap == o.punch_snap && punch_tail == o.punch_tail && punch_quantize == o.punch_quantize
             && modulators == o.modulators && macros == o.macros && knob_pads == o.knob_pads;
@@ -201,6 +205,7 @@ struct Edit {
     std::unique_ptr<MixState> mix_before, mix_after;
     std::unique_ptr<SoundState> sound_before, sound_after;
     std::unique_ptr<TrackName> name_before, name_after; // a track named (`track`)
+    int16_t colour_before = -1, colour_after = -1;        // a track's colour picked (`track`, issue 69): Track::colour
     std::unique_ptr<MasterState> master_before, master_after;
     std::unique_ptr<ChopState> chop_before, chop_after;
     std::unique_ptr<TempoState> tempo_before, tempo_after; // the wheel, K1, B1 / B3, Minus / Plus and Tap Tempo
@@ -268,6 +273,7 @@ public:
     const Edit* last() const { return undo_.empty() ? nullptr : &undo_.back(); }
     Edit* latest() { return undo_.empty() ? nullptr : &undo_.back(); }
     const Edit* next() const { return redo_.empty() ? nullptr : &redo_.back(); } // what a redo would do
+    Edit* upcoming() { return redo_.empty() ? nullptr : &redo_.back(); }
     // Every edit kept, to undo and to redo (roadmap P3: which sample slots they could bring back).
     template <typename F> void each(F&& f) const { for (const auto& e : undo_) f(e); for (const auto& e : redo_) f(e); }
     unsigned pushes = 0; // edits kept so far: a press that kept its own edit is not kept twice (shell/undo_scope.h)

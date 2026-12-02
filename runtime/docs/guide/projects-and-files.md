@@ -133,6 +133,14 @@ not changed. **SAVE AS** on the Project page makes a Rhythmer project
   group, envelope, loop, Warp, filter, and pads with several layers.
 - Not carried over: Pad FX, insert effects and sends.
 
+## A new card
+
+A project plays its samples from where they are on the card. It keeps no
+copies. To move to a new card, copy the folders from the old card to the new
+one with the same names, for example `Rhythmer/Projects`, `Rhythmer/Samples`
+and `Rhythmer/Plugins`. Projects and bank files then find their samples and
+plug-ins at the same place on the new card.
+
 ## SD card access
 
 Connect the MPC to a computer to copy files to and from the card, without
@@ -152,6 +160,25 @@ track, and **PLAY**, **STOP** and **MAIN VOLUME** still work. The other
 controls wait. USB audio and USB MIDI keep working. If you press **B1**
 before you eject the drive, the page shows **STILL MOUNTED**. Press **B1**
 again and Rhythmer asks whether to eject anyway.
+
+## File sharing
+
+While Rhythmer runs, a computer connected with USB-C can also open the card
+as a network drive. Rhythmer keeps working and keeps the card.
+
+1. Connect the MPC to the computer with a USB-C cable.
+2. On a Mac, choose **Rhythmer** under **Network** in the Finder sidebar,
+   or choose **Go** > **Connect to Server** and enter
+   **smb://rhythmer.local**. On Windows, open `\\192.168.155.1` in File
+   Explorer.
+3. Connect as **Guest**, or enter any name with an empty password.
+4. Open **SD Card**. Copy your files.
+5. Eject **SD Card** on the computer when you are done.
+
+File sharing is on until you turn it off in **SETTINGS** > **AUDIO** >
+**File sharing**. While the computer has **SD Card** open, SD card access
+does not start; eject it on the computer first. File sharing needs MPC
+firmware 1.3.0.12; on firmware 1.4 it does not start.
 
 ## Files on the card
 

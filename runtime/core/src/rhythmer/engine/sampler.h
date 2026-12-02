@@ -6,6 +6,7 @@
 #include "rhythmer/engine/engine.h"
 #include "rhythmer/engine/punch.h"
 #include "rhythmer/engine/sample_data.h"
+#include "rhythmer/engine/stock_pad.h"
 #include "rhythmer/engine/stream_pager.h"
 #include "rhythmer/engine/voice_tap.h"
 #include "rhythmer/model/chop_slices.h"
@@ -36,6 +37,23 @@ enum Param : int8_t {
     FollowHow, PitchHow,                        // Follow: Beats / Tones / Tape; a pitch change moves speed or is stretched
     Count
 };
+}
+
+// The kit's volume (Level) at the stock app's step (Track::kit_step): its own while Level is its nearest, else Level's
+// nearest; Level set from a step; as an MPC track volume (0..1, 1 is +6 dB).
+inline int kit_stock_step(const Track& t) {
+    const int level = t.params[sampler::Level];
+    if (t.kit_step != no_step && rhythmer_of_step(StockValue::Volume, t.kit_step) == level) return t.kit_step;
+    return step_of_rhythmer(StockValue::Volume, level);
+}
+inline void set_kit_stock_step(Track& t, int n) {
+    t.kit_step = uint8_t(std::clamp(n, 0, 100));
+    t.params[sampler::Level] = int16_t(rhythmer_of_step(StockValue::Volume, t.kit_step));
+}
+inline double kit_fraction(const Track& t) {
+    const int level = t.params[sampler::Level];
+    if (t.kit_step != no_step && rhythmer_of_step(StockValue::Volume, t.kit_step) == level) return t.kit_step / 100.0;
+    return volume_of_level(unsigned(std::max(level, 0)));
 }
 
 class SamplerEngine final : public Engine {
@@ -94,7 +112,10 @@ public:
     bool pad_muted(unsigned pad) const { return pad < sampler_pads && ((muted[pad / 64] >> (pad % 64)) & 1); }
     // A region of a sample on no pad, for Chop's audition (plays one shot). With kit pad `pad` holding the sample, at
     // that pad's speed and pitch (Warp, Semi, Fine) as its slice's pad plays it; -1 as the file is.
+    // set_accent() before it is the audition's level (the browser's preview level).
     void audition(uint16_t sample, uint32_t start, uint32_t end, int velocity, int pad = -1, bool reverse = false, uint16_t own_tempo = 0);
+    // The audition sounding now glides to `gain` (the browser's preview level moved); nothing else of it changes.
+    void audition_level(float gain);
     // A sample is about to change: whatever plays it stops now.
     void sample_gone(uint16_t sample);
     // A kit pad shifted by `semitones`, its filter at `cutoff` (0..100; -1 its
@@ -114,6 +135,15 @@ public:
     // instrument pad plays key 60 + its pitch + those (zones_on()); a kit's notes are pads (pad_note()). A single
     // sample with a note of its own plays from that note instead: k - set_keyed_root()'s key (model/scales.h keyed_root()).
     void set_keyed(bool on) { keyed = on; }
+    // A kit's pads as the stock MPC Sample app plays them (sample-purist's Purist; engine/stock_pad.h): its pad filter
+    // (Classic wide open heard, the file's other filter types of PadSound::stock_type), its envelopes, a balance for pan, the
+    // kit's volume as a straight gain and the pitch in single precision. Off (Rhythmer): as before.
+    void set_stock(bool on) { stock = on; }
+    // Under set_stock(): where the kit's pads that pass the stock app's Knob FX insert play (not PadSound::stock_direct;
+    // nullptr: every pad into the kit), for the host to filter as the stock app does (EngineHost::use_stock_pads()).
+    void set_stock_knob_out(float* l, float* r) { stock_knob_l = l; stock_knob_r = r; }
+    bool stock_knob_fed() const { return stock_knob_used; }
+    bool stock_sound() const { return stock; }
     // A change lets go of what is held: its note offs would no longer find it.
     void set_keyed_root(int key) {
         key = std::clamp(key, 0, 127);
@@ -134,8 +164,21 @@ public:
     // (a stretched voice its pitch only), gliding there as any change does. New hits start bent.
     static constexpr float bend_range = 2.0f;
     void set_bend(float amount) override;
-    // The sustain pedal (CC 64 at 64 or more): a note let go while it is down goes on until it comes up.
+    // The sustain pedal (CC 64 at 64 or more): a note let go while it is down goes on until it comes up. Every
+    // controller's value is kept (issue 66): a pad's CC layers and an instrument's CC regions are picked by it.
     void control(int cc, int value) override;
+    void set_wheel(float amount) override; // the mod wheel, kept as CC 1 for the same
+    // A controller's value as last heard, or `start` (an SFZ's set_cc, else 0) while none has come.
+    int cc_value(unsigned cc, int start = 0) const {
+        cc &= 127;
+        return (cc_heard[cc / 64] >> (cc % 64)) & 1 ? cc_values[cc] : start;
+    }
+    // A zone with a controller's range (SFZ locc / hicc): whether its controller is in it now.
+    bool zone_cc_open(const SampleZone& z) const {
+        if (z.cc < 0) return true;
+        const int v = cc_value(unsigned(z.cc), z.cc_start);
+        return v >= z.cc_low && v <= z.cc_high;
+    }
     void silence() override;
     void set_param(int id, int value) override;
     void render(float* out, unsigned frames) override; // mono fold, for callers that want one channel
@@ -262,6 +305,10 @@ private:
         float k1 = 1.4f, k2 = 1.4f, fg = 0.1f;
         float fs[2][2][2] {};               // [stage][side][s1, s2]
         unsigned since_tune = 0;
+        stock::Filter stock_filter;         // set_stock(): the stock app's filter in place of the stages above
+        bool draining = false;              // set_stock(): past its end, its filter rings out on silence (drain())
+        uint32_t drained = 0;
+        float stock_cutoff = 1, stock_reso = 0, stock_depth = 0; // its cutoff and resonance 0..1, how far its envelope opens it
         dsp::Envelope filter_env;
         dsp::Envelope::Shape filter_shape;
         // What its pad and the kit ask of it now (aim): a turned knob, Motion, a modulator or the tempo moves these
@@ -341,6 +388,10 @@ private:
     static float edge_gain(const Voice& v, double at);                // the region edges' fades, 0..1
     static void seam(const Voice& v, const float* l, const float* r, double at, float& out_l, float& out_r); // a loop's crossfade
     void voice_out(Voice& v, float l, float r, float a, float left_frames, float* to_l, float* to_r, unsigned f);
+    // The stock app (set_stock()): a voice at its end with a filter plays its filter on silence to the end of the 64
+    // frames it ended in (the ring after the sound), as the stock app's voices play out the block they end in.
+    bool start_drain(Voice& v);
+    void drain(Voice& v, float* to_l, float* to_r, unsigned from, unsigned frames);
     // A kit voice's next `frames` without anything to check frame by frame (no glide, duck, choke, seam, and clear of
     // its edge fades and tail): run_plain() plays them in a shorter loop, sample for sample as the full one would.
     bool plain_run(const Voice& v, unsigned frames) const;
@@ -399,9 +450,16 @@ private:
     std::array<int, sampler::Count> p {};
     uint32_t clock = 0;
     float accent = 1; // the sequencer's, for the voices started next (set_accent)
+    PadSound auditioned; // the audition voice's sound (audition()), which audition_level() aims it from
     float bend = 0;   // semitones, set_bend
     bool pedal = false;
+    std::array<uint8_t, 128> cc_values {};  // issue 66: each controller as last heard
+    std::array<uint64_t, 2> cc_heard {};    // and which have been
     bool keyed = false; // set_keyed()
+    bool stock = false; // set_stock()
+    float* stock_knob_l = nullptr;
+    float* stock_knob_r = nullptr;
+    bool stock_knob_used = false;
     int keyed_root = 60; // set_keyed_root()
     int keyed_note(int key) const;
     void release_key(int key); // note_off() in the kit's encoding

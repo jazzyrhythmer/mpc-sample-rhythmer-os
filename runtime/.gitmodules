@@ -6,3 +6,7 @@
 	path = core
 	url = ../ellic-core.git
 	branch = main
+[submodule "sdk/sample-plugin-sdk"]
+	path = sdk/sample-plugin-sdk
+	url = ../sample-plugin-sdk.git
+	branch = main

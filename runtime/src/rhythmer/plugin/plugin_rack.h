@@ -6,6 +6,7 @@
 #include "rhythmer/plugin/plugin_panel.h"
 #include "rhythmer/plugin/plugin_screen.h"
 #include "rhythmer/plugin/plugin_sleep.h"
+#include "rhythmer/plugin/plugin_watch.h"
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -34,11 +35,15 @@
 // /run the first time a plug-in loads. Plug-ins keep their presets
 // and settings under $HOME, which is read only on the MPC: before one opens,
 // $HOME points at Rhythmer/Plugin Data on the card.
+namespace sample_host {
+class CompanionHost;
+} // namespace sample_host
+
 namespace rhythmer {
 
 class EngineHost;
 class PluginHandle;
-class CompanionHost;
+using sample_host::CompanionHost;
 struct PluginSkin;
 
 using PluginStates = std::array<std::vector<uint8_t>, max_plugins>;
@@ -87,8 +92,11 @@ public:
     // A copy of `entry` onto `copy` (a track copy): the same plug-in and state.
     void clone(unsigned entry, unsigned copy);
     // The same plug-in opened again at the next sync() (picked again after it failed or stopped working), with the
-    // state it last had.
+    // state it last had. The live rack also does it by itself for a plug-in whose file on the card changed
+    // (plugin/plugin_watch.h), and for a CLAP plug-in that asked with request_restart(); reload_notice() then names
+    // it, once ("" none).
     void reload(unsigned entry);
+    std::string reload_notice();
     // One entry's state as it is now, as states() gives it.
     std::vector<uint8_t> state(unsigned entry) const;
     // Undo or redo of a plug-in replaced (shell/plugin_jobs.cpp): the entry opened again at the next sync() with
@@ -110,7 +118,7 @@ public:
     uint8_t screen_keys(unsigned entry) const;
     void set_screen_param(unsigned entry, unsigned k, int value);
     ScreenPicturePtr screen_picture() const;
-    // Companion screens (plugin/companion_screen.h, sdk/rhythmer-screen/rhythmer_companion.h). MIDI thread:
+    // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
     // take_screen_requests() what the screens asked for since, to make as a pot turn does; set_param_index() one
     // parameter by its index in the plug-in (a companion's edit, 0..plugin_param_max) while the entry is still on
     // `generation`; screen_notice() why a screen stopped, once ("" none). screens() for `status`: entry:folder:state
@@ -169,6 +177,8 @@ private:
         std::string preset;               // the preset picked last (PluginRef::preset), named again when it reopens
         std::string error;
         PluginFile file;
+        FileWatch watch;                  // its file on the card, as it was opened (plugin/plugin_watch.h)
+        uint32_t ready_at = 0;            // when it last opened (rack_ms()), for restart_allowed()
     };
     struct Job {
         enum class Kind : uint8_t { Load, Unload, Browse, Probe, Program, Sleep, Presets } kind = Kind::Browse;
@@ -189,6 +199,9 @@ private:
     void list(const std::string& folder, const std::string& row, int32_t row_id); // `row` as in browse()
     void probe_listed();                            // instrument or effect, for listed plug-ins not known yet
     void free_retired();                            // plug-ins the audio thread has handed back
+    void watch_files();                             // plug-ins whose file changed: opened again (live rack only)
+    void restart(PluginHandle* handle);             // a CLAP plug-in's request_restart(): opened again
+    void keep_state(Entry& entry);                  // a working plug-in's state now into `state` (under `lock`)
     void idle_plugins();                            // CLAP plug-ins' main-thread requests
     void write_page_problems(const std::string& top); // the page files' problems on the card (plugin/page_file.h)
     void write_screen_problems(const std::string& top); // the companion screens' (plugin/companion_package.h)
@@ -240,6 +253,8 @@ private:
     uint32_t companion_sessions = 0;
     std::set<std::string> companion_stopped;
     std::vector<std::string> screen_notices;
+    std::vector<std::string> reload_notices;        // plug-ins opened again as their file changed (under `lock`)
+    uint32_t watch_last = 0;                        // when watch_files() last looked (rack's thread)
     std::map<std::string, std::vector<std::string>> screen_problems;
     std::string screen_problems_written;
     std::thread screen_thread;

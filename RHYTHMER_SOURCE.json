@@ -7,5 +7,7 @@
   "hardware_validated": false,
   "catalog_sha256": "ba0357ec674e85eefb36fb65aca393a4f9526193110a38e740f644a1b9970a66",
   "source_layout": "Matching application runtime and per-library release-ports source snapshots",
-  "source_adjustments": "SOURCE-ADJUSTMENTS.json"
+  "source_adjustments": "SOURCE-ADJUSTMENTS.json",
+  "melodee_version": "0.11.0",
+  "melodee_commit": "37b39d06a9641120c867a7e4d9be10f40e3e19d7"
 }

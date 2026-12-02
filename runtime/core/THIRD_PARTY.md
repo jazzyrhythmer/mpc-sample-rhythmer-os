@@ -35,3 +35,11 @@ so that an export opens in MPC 3. It holds no samples, names or notes.
 ## Rhythmer fork additions
 
 The Rhythmer fork adds an AGPL-3.0-only service-thread file-copy helper and GPL-3.0-only FM-1-derived Break and generation sources with preserved per-file notices. These additions are not relicensed under the core's MIT licence. Their original grants and upstream credits are retained in the product's fm1-gen and fm1-break directories and THIRD_PARTY.md. This is a modified core, not the unmodified ellic-core release.
+## RapidJSON
+
+`src/melodee/shell/rapidjson_dtoa.h` is RapidJSON's double to text (Grisu2
+and Prettify, from `include/rapidjson/internal/dtoa.h`, `diyfp.h`,
+`ieee754.h`, `itoa.h` and `clzll.h`), so that `shell/xpj_document` spells a
+number as the MPC Sample app's RapidJSON writer does. RapidJSON: Copyright
+(C) 2015 THL A29 Limited, a Tencent company, and Milo Yip, MIT. Its notice is
+kept in the file.

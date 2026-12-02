@@ -33,6 +33,9 @@ struct NameEntry {
     uint32_t last_at = 0;
     uint8_t suggestion = 0;  // K1's place in the ready names
     char first_suggestion[capacity] {}; // the ready name made for this target (a free project name, a sound's)
+    // stock_projects, saving a project: the sheet has a place (K3), the internal drive's projects or the card's, as the
+    // stock app's Save sheet has (set after start()).
+    bool place = false, internal = false;
 
     bool open() const { return target != NameTarget::None; }
 
@@ -111,6 +114,24 @@ struct NameEntry {
     void step_char(int way) {
         unsigned n = charset_size();
         set_char((char_at() + n + unsigned(way % int(n) + int(n))) % n);
+    }
+    // The stock app's Save Sample (app_profile stock_record): the cursor is on a character, or on the free place after
+    // the name (cursor == length). The wheel turns the character under it (on the free place a new one, from "A");
+    // Push and Plus go on to the next place, the free one last; Erase blanks the character and goes back one.
+    void stock_turn(int way) {
+        if (cursor >= length) {
+            if (!insert(charset[1])) return;
+            --cursor;
+            if (way > 0) --way; else if (way < 0) ++way;
+            if (!way) return;
+        }
+        step_char(way);
+    }
+    void stock_next() { if (cursor < length) ++cursor; last_pad = -1; }
+    void stock_erase() {
+        if (cursor < length) text[cursor] = ' ';
+        if (cursor) --cursor;
+        last_pad = -1;
     }
 };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/ui/knobs.h"
+#include "rhythmer/ui/app_look.h"
 #include "rhythmer/ui/glyphs.h"
 #include <algorithm>
 
@@ -40,6 +41,7 @@ void knob_strip(Paint& p, const std::array<KnobCard, 3>& cards) {
         seen->knobs_drawn = true;
         for (size_t k = 0; k < 3; ++k) seen->knobs[k] = cards[k].state == KnobCard::State::Idle ? juce::String() : cards[k].label;
     }
+    if (const auto own = app_look().knob_strip) { own(p, cards); return; } // an app's own cards (ui/app_look.h)
     // 3 px above, 3 below, 6 px at the sides, 4 px between: 100 x 46 cards.
     constexpr float top = zone::knobs_y + 3, h = 46, gap = 4;
     constexpr float w = (zone::width - 2 * zone::pad - 2 * gap) / 3.0f;
@@ -107,6 +109,7 @@ void knob_strip(Paint& p, const std::array<KnobCard, 3>& cards) {
             p.circle(cx, gy + 1, 3, colour::text);
             p.circle(cx, gy + 1, 2, colour::surf);
         }
+        if (c.quiet && !c.frozen) p.fill(x, top, w, h, colour::bg.withAlpha(0.55f), 3); // does nothing as things stand
         if (c.frozen) { // freeze plan F2c: held by a print; turning it asks to unfreeze first
             p.fill(x, top, w, h, colour::bg.withAlpha(0.55f), 3);
             icon(p, Icon::Snow, x + w - 16 - (c.shift ? 10 : 0), top + 4.5f, 10, colour::ice, 1.4f);

@@ -127,6 +127,14 @@ FaderJob fader_job(const Project& project, const UiState& ui) {
     const auto& track = project.tracks[ui.track % track_count];
     FaderJob job;
     auto page = [&](Binding b) { job.source = FaderJob::Source::Page; job.binding = b; };
+    if (ui.settings.fader_lock && ui.page != PageId::Mixer) { // Fader lock: the last pad's volume, or the level with no pads
+        if (!track.used()) return job;
+        job.source = FaderJob::Source::Target;
+        job.locked = true;
+        job.pad = track.sampled();
+        job.binding = fader_target_binding(track, job.pad ? FaderTarget::PadVolume : FaderTarget::TrackLevel);
+        return job;
+    }
     switch (ui.page) {
     case PageId::Mixer: { // the mixer: always the level of the channel in hand (shell/mixer_channels.h)
         const unsigned n = mixer_strip(ui);
@@ -140,6 +148,9 @@ FaderJob fader_job(const Project& project, const UiState& ui) {
         return job;
     }
     case PageId::Compressor: page({Kind::CompAmount, 0, 0, 100, project.compressor.amount}); return job;
+    case PageId::Samples: // a kit's or keygroup's browser: how loud its preview plays
+        if (track.sampled()) { page({Kind::PreviewLevel, 0, 0, 127, ui.settings.preview_level}); return job; }
+        break;
     case PageId::FlexBeat: page({Kind::FlexMix, 0, 0, 100, project.flex.mix}); return job;
     case PageId::KnobFx: // Knob FX C: A to B (no effect loaded: the track's target)
         if (project.knob_fx.kind) { page({Kind::KnobParam, int(knob_morph), 0, 127, project.knob_fx.morph}); return job; }

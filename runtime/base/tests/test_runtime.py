@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 import json
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ class RuntimeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "usb-audio"
             symbols = ("snd_card_next", "snd_ctl_open", "snd_ctl_close", "snd_ctl_card_info", "snd_ctl_card_info_get_driver",
-                       "snd_ctl_card_info_get_id", "snd_ctl_elem_read", "snd_ctl_elem_write", "snd_pcm_open", "snd_pcm_close", "snd_pcm_wait",
+                       "snd_ctl_card_info_get_id", "snd_ctl_elem_read", "snd_ctl_elem_write", "snd_ctl_subscribe_events", "snd_pcm_open", "snd_pcm_close", "snd_pcm_wait",
                        "snd_pcm_readi", "snd_pcm_writei", "snd_pcm_avail_update", "snd_pcm_hw_params_get_channels_min")
             # Optimised: the drift test converts four minutes of host audio.
             compile_fixture(binary, "tests/usb_audio.cpp", "src/drivers/usb_audio.cpp", "src/drivers/platform.cpp",
@@ -84,11 +85,32 @@ class RuntimeTests(unittest.TestCase):
             compile_fixture(binary, "tests/usb_gadget.cpp", "src/drivers/usb_gadget.cpp")
             subprocess.run([str(binary), temp], check=True, timeout=10)
 
+    def test_usb_network_machine_id(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "usb-network"
+            compile_fixture(binary, "tests/usb_network.cpp", "src/drivers/usb_network.cpp", extra=("-lsystemd",))
+            subprocess.run([str(binary)], check=True, timeout=10)
+
     def test_screen_mirror_picture_scaled_centred_and_yuyv(self):
         with tempfile.TemporaryDirectory() as temp:
             binary = Path(temp) / "mirror-frame"
             compile_fixture(binary, "tests/mirror_frame.cpp", "src/drivers/mirror_frame.cpp")
             subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_screen_mirror_network_pictures_keep_unchanged_mcus(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "screen-jpeg"
+            compile_fixture(binary, "tests/screen_jpeg.cpp", "src/drivers/screen_jpeg.cpp", "src/drivers/mirror_frame.cpp")
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=10)
+            self.assertIn("screen jpeg ok", result.stdout)
+
+    def test_screen_mirror_network_stream_over_http(self):
+        with tempfile.TemporaryDirectory() as temp:
+            binary = Path(temp) / "mirror-stream"
+            compile_fixture(binary, "tests/mirror_stream.cpp", "src/drivers/mirror_stream.cpp", "src/drivers/screen_jpeg.cpp",
+                            "src/drivers/mirror_frame.cpp")
+            result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=30)
+            self.assertIn("mirror stream ok", result.stdout)
 
     def test_card_share_found_refused_and_recovered(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -354,7 +376,7 @@ class RuntimeTests(unittest.TestCase):
                 # The runtime's fields only: the starter adds none.
                 self.assertTrue(status.startswith("OK frames=") and status.endswith("push_exit=1 usb_output=stopped card_share=home "
                                                                      "audio_rate=44100 audio_periods=3 audio_latency_frames=384 audio_reopens=0 "
-                                                                     "mirror=off mirror_size=0x0 mirror_fps=0 mirror_frames=0 mirror_late=0 mirror_bad=0 mirror_held=0 "
+                                                                     "mirror=off mirror_size=0x0 mirror_fps=0 mirror_frames=0 mirror_late=0 mirror_bad=0 mirror_held=0 mirror_viewers=0 "
                                                                      "file_share=off file_share_users=0"), status) # headless: no Screen Mirror, no File Sharing
                 self.assertNotIn("page=", status)
                 self.assertEqual(command("audition"), "OK audition pad 1")

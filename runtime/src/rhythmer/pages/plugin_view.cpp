@@ -12,6 +12,7 @@
 #include "rhythmer/pages/sampler_common.h"
 #include "rhythmer/plugin/plugin_pages.h"
 #include "rhythmer/plugin/plugin_skin.h"
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/screen_view.h"
 #include "rhythmer/shell/stage_map.h"
 #include "rhythmer/ui/knobs.h"
@@ -509,12 +510,13 @@ void draw_plugin_page(Paint& p, const Snapshot& s, unsigned entry, const SoftKey
         for (unsigned k = 0; k < 3; ++k) seen->knobs[k] = panel.params[k].used ? juce::String::fromUTF8(panel.params[k].name) : juce::String();
     }
     if (plugin_screen_shown(s) && s.plugin_picture->entry == entry) {
-        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::header_y)); // its own page under B1-B3, all of it
+        // Its own page under B1-B3, all of it, down to the screen's bottom (its rows are the app's: shell/app_profile.h).
+        draw_screen_picture(p, *s.plugin_picture, 0, float(zone::height) - float(s.plugin_picture->height));
         return;
     }
     if (s.ui.settings.plugin_skins && panel.skin_page >= 0) // the maker's skin, under B1-B3; Rhythmer's dots over it
         if (const auto* page = skin_page_of(s)) {
-            draw_skin_page(p, s, *s.plugin_skin, *page, 0, float(zone::header_y), cards);
+            draw_skin_page(p, s, *s.plugin_skin, *page, 0, float(zone::height - app_profile().plugin_page_rows), cards);
             if (panel.pages > 1 && panel.pages <= 24) page_dots(p, zone::width - zone::pad, 33, int(panel.pages), int(panel.page), colour_of(s), true);
             return;
         }

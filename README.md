@@ -4,7 +4,7 @@ Turn your MPC Sample into an exploratory groovebox: diverse synth engines, hands
 
 **[DOWNLOAD & INSTALL](https://jazzyrhythmer.github.io/mpc-sample/installer/)** · **[FIRST GROOVE GUIDE](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html)** · **[READ THE MANUAL](https://jazzyrhythmer.github.io/mpc-sample/manual/)** · **[WEBSITE](https://jazzyrhythmer.github.io/mpc-sample/)**
 
-**RHYTHMER OS 0.3.0** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v0.8.2 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
+**RHYTHMER OS 0.3.0** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v0.11.0 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
 
 
 ## RHYTHMER OS 0.3.0

@@ -3,16 +3,18 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <system_error>
 
 namespace rhythmer {
 
 // Rhythmer's own folders on the card that hold nothing to open on the MPC: Rhythmer/Cache (samples decoded at the
-// device's rate) and Rhythmer/Crashes (crash reports). The MPC's browsers (plug-ins, samples, projects) leave them out;
-// the web page's file list still shows them, so crash reports can be downloaded.
-inline bool rhythmer_own_folder(const std::filesystem::path& dir) {
+// device's rate) and Rhythmer/Crashes (crash reports); `app`: the folder of an app built from Rhythmer's code
+// (sample-purist's Purist/). The MPC's browsers (plug-ins, samples, projects) leave them out; the web page's file list
+// still shows them, so crash reports can be downloaded.
+inline bool rhythmer_own_folder(const std::filesystem::path& dir, std::string_view app = "Rhythmer") {
     const auto name = dir.filename().string();
-    return dir.parent_path().filename() == "Rhythmer" && (name == "Cache" || name == "Crashes" || name == "Autosave");
+    return dir.parent_path().filename() == app && (name == "Cache" || name == "Crashes" || name == "Autosave");
 }
 
 // Everything Rhythmer makes on the card is in Rhythmer/ at its top; the release's autorun/ is the only other folder

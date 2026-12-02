@@ -91,10 +91,10 @@ const EngineInfo& engine_info(EngineKind kind) {
     // rack's), so the engine states none here and its Edit page draws the plug-in's. Rhythmer's synths are plug-ins
     // of this kind (Melodee Poly, PD and Chip, docs/RHYTHMER.md, Synths).
     static const Sound plugin_sounds[] {{"PLUG-IN", {{{-1, 0}}}}};
-    // B1 the plug-in: its presets (or its face when it has none), its own screen (PANEL, when it draws one), then
-    // its parameters; B2 ARP, CHORD; B3 MIX, SENDS, FX (engine_info.h, stage_mix).
+    // B1 the plug-in: its own screen first (PANEL, when it draws one: its own presets and pages), then its presets
+    // (or its face when it has none), then its parameters; B2 ARP, CHORD; B3 MIX, SENDS, FX (engine_info.h, stage_mix).
     static const StageGroups plugin_stage {{{
-        {{{{"PRESETS", StageKind::PluginSound, StagePicture::PluginSound}, {"PANEL", StageKind::PluginScreen, StagePicture::PluginEdit},
+        {{{{"PANEL", StageKind::PluginScreen, StagePicture::PluginEdit}, {"PRESETS", StageKind::PluginSound, StagePicture::PluginSound},
            {"EDIT", StageKind::PluginEdit, StagePicture::PluginEdit}}}, 3},
         {{{{"PERFORM", StageKind::PluginPerform, StagePicture::Bars}, stage_arp, stage_chord}}, 3},
         {{{stage_mix, stage_sends, stage_fx}}, 3},
@@ -239,6 +239,7 @@ std::string decibels(int level) {
 }
 
 float time_seconds(int value) { return 0.001f * std::pow(10000.0f, std::clamp(value, 0, 100) / 100.0f); }
+float time_seconds_at(float value) { return 0.001f * std::pow(10000.0f, std::clamp(value, 0.0f, 100.0f) / 100.0f); }
 float rate_hertz(int value) { return 0.05f * std::pow(600.0f, std::clamp(value, 0, 100) / 100.0f); }
 
 Shown show(const ParamInfo& p, int v) {

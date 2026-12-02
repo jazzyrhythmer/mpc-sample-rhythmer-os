@@ -9,6 +9,7 @@
 #include "rhythmer/model/midi_config.h"
 #include "rhythmer/ui/faces.h"
 #include "rhythmer/ui/palettes.h"
+#include "rhythmer/shell/screensaver.h"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -20,7 +21,7 @@
 // place bar sits, the audio
 // device's rate and buffer, whether USB-C's main mix follows the main volume knob, and the MPC's recording toggles
 // (Shift + Pad 4 Count-In, Shift + Pad 10 Rec Quantize), what Double Seq puts in the new half and Input Config (Shift + Sample), and Screen Mirror
-// (the screen as a USB webcam, drivers/screen_mirror.h, and its size), and File sharing (the card as a network drive,
+// (the screen as a USB webcam, or a network stream on firmware 1.4, drivers/screen_mirror.h, and its size), and File sharing (the card as a network drive,
 // drivers/file_share.h). Kept as key=value lines in the
 // `settings` file next to the projects (with the project to open at start).
 namespace rhythmer {
@@ -38,7 +39,7 @@ inline const char* takeover_name(Takeover t) {
 struct Settings {
     enum Row : uint8_t { Palette, PadResponse, PadPressure, PadLights, KnobTakeover, KnobFxTakeover, FaderTakeover, DoubleSeq, CaptureBars, CaptureQuantize,
                          Screen, PlaceBarRow, SampleRate,
-                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, Rows };
+                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Rows };
     // FEATURES (shell/features.h; Settings' K1): Full shows every page, Basic the stock app's pages plus tracks,
     // plug-ins, the mixer and Song. Full unless the file says Basic: a first install, and a file without the row
     // (from before it, or never saved with a setting changed), start on Full (read()).
@@ -53,8 +54,10 @@ struct Settings {
     uint8_t slice_play = 0;   // Chop's TO PADS: the last playback picked, 0 Poly, 1 Mono, 2 Thru, 3 Kit (shell/chop.h SlicePlay)
     bool slice_pattern = true; // and whether it writes a pattern of the slices too (Live's Slice to New MIDI Track)
     uint8_t chop_mode = 0;    // Chop's K3: the type picked last, which a sample with no chop of its own opens on (model/chop_slices.h ChopMode)
+    bool chop_preview = true; // Chop's B2 PREVIEW: a cut moved by the wheel or K1 / K2 plays its slice once it is still (Context::chop_tick)
     bool stems_best = true;   // STEMS' B2 BEST: up to 16 kHz in two passes, about three times as long (shell/stems.h)
     bool preview = false;     // the sample browser's B3 PREVIEW: each file plays as the cursor lands on it
+    uint8_t preview_level = 100; // and how loud: the fader while Samples is in view, 0..127, 100 as the file is (+6 dB at 127)
     bool double_copies = true; // Double Seq (Shift + Pad 3): the new half plays the notes again (the MPC's way), or starts empty
     // Capture (Shift + Seq Record; round 2, capture C): how many of the last bars played it keeps (roadmap P5: 0 Auto,
     // the phrase as long as it is), and how it puts them on the grid: 0 as played, 1 onto sixteenths, 2 onto eighths.
@@ -62,6 +65,10 @@ struct Settings {
     uint8_t capture_bars = 0, capture_quantise = 1;
     uint8_t click = 0;        // the metronome: 0 off, 1 on, 2 only while Seq Record (Shift + Tap Tempo)
     uint8_t click_level = 40;
+    // The stock app's Project Defaults an app with app_profile stock_sequencer reads from its settings file (never
+    // written, not in Rhythmer's file): a sequence not made yet's length in bars and time signature.
+    uint8_t stock_sequence_bars = 2, stock_signature_beats = 4, stock_signature_unit = 4;
+    uint16_t stock_sequence_tempo = 1280; // and its tempo (tenths: ProjectDefaults.defaultTempo)
     bool full_level() const { return pad_response == 3; }
     // Shift + Pad 1: full level on, or back to the curve it came from.
     void toggle_full_level() {
@@ -95,9 +102,20 @@ struct Settings {
     // Mute (issue 27): Audio, a muted track or kit pad is silent at once, as on the MPC; Notes, it starts no new notes
     // and what it plays rings on (a MIDI track's notes end on their own), as on Elektron machines.
     bool note_mutes = false;
+    // Mute quantize (issue 40): On, while the transport runs a track's mute or solo and a kit pad's mute wait for the
+    // next step of the pattern's Q (Context::mute_grid()); Off, at once. Before the row mutes followed Rec quantize,
+    // so a file without it takes Rec quantize's value (read()).
+    bool mute_quantize = true;
+    // Seq + pad (issue 50): Patterns, Seq held's pads launch the selected track's patterns and Shift + pad a sequence;
+    // Sequences, the other way round, for live play (shell/sequences.h). Patterns' own pads stay patterns.
+    bool seq_pads_sequences = false;
     // The MPC's defaults: Scaled for the knobs and Knob FX, Pickup for the fader. Before parity
     // phase 8 one row, "Knob pickup" (key pickup): off reads as Instant for all three.
     Takeover knob_takeover = Takeover::Scaled, knob_fx_takeover = Takeover::Scaled, fader_takeover = Takeover::Pickup;
+    // Fader lock (KNOBS, or B1 LOCK on the Fader page): the fader moves the volume of the selected track's last pad hit
+    // on every page but the mixer, which keeps the level of the channel in hand; a track with no pads, its level.
+    // Pots turned and the track's fader target do not change it (shell/fader_job.h). Off by default.
+    bool fader_lock = false;
     uint8_t screen = 100;     // brightness, 20..100 %
     uint8_t palette = 0;      // the screen's colours: ui/palettes.h (0 NIGHT)
     uint8_t font = 0;         // the screen's typeface: ui/font_data.h (0 Rubik)
@@ -125,10 +143,18 @@ struct Settings {
     // Screen Mirror: the screen offered to a computer over USB-C as a webcam, at one of ScreenMirror's sizes, the
     // screen times a whole number (0 320 x 240, 1 640 x 480, 2 1280 x 720, 3 1280 x 960), 30 or 60 fps. Off until
     // asked for: on or off, another size or rate rebinds the USB gadget (about a second without USB audio and MIDI).
+    // Firmware 1.4 has no webcam: the same rows serve an MJPEG stream over the USB-C network instead
+    // (base drivers/mirror_stream.h), shown at rhythmer.local/mirror (web/web_app.h); no rebind.
     bool mirror = false;
     // File sharing: the card as a network drive (SMB) for the computer on USB-C, at smb://rhythmer.local, while it is
     // the MPC's (base drivers/file_share.h). On unless turned off; off closes the computer's connection.
     bool file_sharing = true;
+    // Screensaver (shell/screensaver.h): the minutes the controls rest before the logo bounces over the screen, one
+    // of screensaver::minutes; 0 Off.
+    uint8_t screensaver = 0;
+    // Screensaver art: what bounces, the Rhythmer logo or the selected track's cover (ui/covers.h: its kit's or
+    // keygroup's expansion picture); a track without one shows the logo.
+    bool saver_cover = false;
     uint8_t mirror_size = 3;  // 1280 x 960: the sharpest (1280 x 720 is stretched soft in a Retina window)
     uint8_t mirror_fps = 30;  // 30 or 60
     ScreenMirrorMode mirror_mode() const {
@@ -139,6 +165,10 @@ struct Settings {
     SamplingPrefs sampling;   // how Audio Recall cuts the ring, and when a Free take ends on its own
     MidiConfig midi;          // MIDI Config (Shift + Pad 8, parity phase 9)
     bool scale_keys = false;  // MIDI Config's Scale on white keys: MIDI in's white keys play the scale (shell/scale_keys.h)
+    // The stock app's 16 Levels (app_profile stock_levels): its scale (core model/scales.h stock_scales(), 0 Chromatic)
+    // and the pad of the sample's own pitch (0-15, pad 4), its settings file's SixteenLevelsScale and
+    // SixteenLevelsOriginalPad. Written into Settings' text only when not these, so Rhythmer's file has neither.
+    uint8_t stock_levels_scale = 0, stock_levels_origin = 3;
     // Starred factory sounds, by engine (EngineKind's order), for the Sounds page's FAVOURITES.
     static constexpr unsigned engines = 11, sounds = 256; // a row per EngineKind (MIDI the eighth, PLUGIN the ninth, KEYGROUP the tenth, AUDIO the eleventh)
     std::array<std::bitset<sounds>, engines> favourites {};
@@ -164,7 +194,7 @@ struct Settings {
                                     "Fader takeover", "Double Seq", "Capture bars", "Capture quantize", "Brightness", "Place bar", "Sample rate", "Audio buffer", "Recall grab", "Recall gap",
                                     "Recall trim end", "Take auto end", "Auto end after", "Silence below", "Screen mirror", "Resolution", "Frame rate",
                                     "Pad fade", "Tap Tempo light", "Repeat velocity", "Follow", "Font", "Rec quantize", "USB volume",
-                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing"};
+                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art"};
         return names[row % Rows];
     }
     std::string value_text(unsigned row) const {
@@ -193,6 +223,7 @@ struct Settings {
             std::snprintf(text, sizeof(text), "%u  %.1f ms", frames, 1000.0 * frames / audio_rate);
             return text;
         }
+        case RecallLength: { uint32_t at = sampling.recall_seconds(); return at < 60 ? std::to_string(at) + " s" : std::to_string(at / 60) + " min"; }
         case RecallGrabRow: return recall_grab_name(sampling.grab);
         case RecallGap: return seconds_text(SamplingPrefs::gap_seconds[sampling.gap % SamplingPrefs::gap_count]);
         case RecallTrimEnd: return sampling.trim_end ? "On" : "Off";
@@ -207,6 +238,9 @@ struct Settings {
         case Autosave: return autosave ? "On" : "Off";
         case NotePreview: return note_preview ? "On" : "Off";
         case MuteKind: return note_mutes ? "Notes" : "Audio";
+        case MuteQuantize: return mute_quantize ? "On" : "Off";
+        case FaderLock: return fader_lock ? "On" : "Off";
+        case SeqPads: return seq_pads_sequences ? "Sequences" : "Patterns";
         case PluginSkins: return plugin_skins ? "On" : "Off";
         case RepeatVelocity: return repeat_pressure ? "Pressure" : "Strike";
         case SeqFollow: return seq_follow == 1 ? "Page" : seq_follow == 2 ? "Step" : "Off";
@@ -215,6 +249,11 @@ struct Settings {
         case UsbDirect: return usb_direct ? "Direct" : "Tracks";
         case UsbOut: return usb_submixes ? "Submixes" : "Tracks";
         case FileSharingRow: return file_sharing ? "On" : "Off";
+        case ScreensaverArt: return saver_cover ? "Cover" : "Logo";
+        case ScreensaverRow: {
+            unsigned wait = screensaver::minutes[screensaver % screensaver::minutes.size()];
+            return wait ? std::to_string(wait) + " min" : std::string("Off");
+        }
         case DirectLevel: { int db = direct_levels[direct_level % direct_levels.size()]; return (db > 0 ? "+" : "") + std::to_string(db) + " dB"; }
         default: return std::to_string(screen) + " %";
         }
@@ -237,6 +276,7 @@ struct Settings {
         case Screen: screen = uint8_t(std::clamp(int(screen) + way * 10, 20, 100)); break;
         case SampleRate: audio_rate = rates[size_t(std::clamp(rate_index() + (way < 0 ? -1 : 1), 0, int(rates.size()) - 1))]; break;
         case AudioBuffer: audio_periods = buffers[size_t(std::clamp(buffer_index() + (way < 0 ? -1 : 1), 0, int(buffers.size()) - 1))]; break;
+        case RecallLength: sampling.length = uint8_t(step_in(sampling.length % SamplingPrefs::length_count, SamplingPrefs::length_count, way)); break;
         case RecallGrabRow: sampling.grab = RecallGrab(step_in(unsigned(sampling.grab), unsigned(RecallGrab::Count), way)); break;
         case RecallGap: sampling.gap = uint8_t(step_in(sampling.gap, SamplingPrefs::gap_count, way)); break;
         case RecallTrimEnd: sampling.trim_end = !sampling.trim_end; break;
@@ -251,6 +291,9 @@ struct Settings {
         case Autosave: autosave = !autosave; break;
         case NotePreview: note_preview = !note_preview; break;
         case MuteKind: note_mutes = !note_mutes; break;
+        case MuteQuantize: mute_quantize = !mute_quantize; break;
+        case FaderLock: fader_lock = !fader_lock; break;
+        case SeqPads: seq_pads_sequences = !seq_pads_sequences; break;
         case PluginSkins: plugin_skins = !plugin_skins; break;
         case RepeatVelocity: repeat_pressure = !repeat_pressure; break;
         case SeqFollow: seq_follow = uint8_t(step_in(seq_follow % 3, 3, way)); break;
@@ -259,6 +302,8 @@ struct Settings {
         case UsbDirect: usb_direct = !usb_direct; break;
         case UsbOut: usb_submixes = !usb_submixes; break;
         case FileSharingRow: file_sharing = !file_sharing; break;
+        case ScreensaverArt: saver_cover = !saver_cover; break;
+        case ScreensaverRow: screensaver = uint8_t(step_in(screensaver % screensaver::minutes.size(), unsigned(screensaver::minutes.size()), way)); break;
         case DirectLevel: direct_level = uint8_t(step_in(direct_level % direct_levels.size(), unsigned(direct_levels.size()), way)); break;
         default: break;
         }
@@ -274,8 +319,10 @@ struct Settings {
         case KnobTakeover: case KnobFxTakeover: case FaderTakeover: return unsigned(Takeover::Count);
         case CaptureBars: return unsigned(capture_lengths.size());
         case Screen: return 9;
+        case ScreensaverRow: return unsigned(screensaver::minutes.size());
         case SampleRate: return unsigned(rates.size());
         case AudioBuffer: return unsigned(buffers.size());
+        case RecallLength: return SamplingPrefs::length_count;
         case RecallGrabRow: return unsigned(RecallGrab::Count);
         case RecallGap: return SamplingPrefs::gap_count;
         case TakeAutoEnd: return unsigned(AutoEnd::Count);
@@ -304,6 +351,7 @@ struct Settings {
         case PlaceBarRow: return place_bottom;
         case SampleRate: return unsigned(rate_index());
         case AudioBuffer: return unsigned(buffer_index());
+        case RecallLength: return sampling.length % SamplingPrefs::length_count;
         case RecallGrabRow: return unsigned(sampling.grab);
         case RecallGap: return sampling.gap;
         case RecallTrimEnd: return sampling.trim_end;
@@ -318,6 +366,9 @@ struct Settings {
         case Autosave: return autosave;
         case NotePreview: return note_preview;
         case MuteKind: return note_mutes;
+        case MuteQuantize: return mute_quantize;
+        case FaderLock: return fader_lock;
+        case SeqPads: return seq_pads_sequences;
         case PluginSkins: return plugin_skins;
         case RepeatVelocity: return repeat_pressure;
         case SeqFollow: return seq_follow % 3u;
@@ -326,6 +377,8 @@ struct Settings {
         case UsbDirect: return usb_direct;
         case UsbOut: return usb_submixes;
         case FileSharingRow: return file_sharing;
+        case ScreensaverArt: return saver_cover;
+        case ScreensaverRow: return screensaver % screensaver::minutes.size();
         case DirectLevel: return direct_level % direct_levels.size();
         default: return 0;
         }
@@ -348,6 +401,7 @@ struct Settings {
         case PlaceBarRow: place_bottom = n; break;
         case SampleRate: audio_rate = rates[n]; break;
         case AudioBuffer: audio_periods = buffers[n]; break;
+        case RecallLength: sampling.length = uint8_t(n); break;
         case RecallGrabRow: sampling.grab = RecallGrab(n); break;
         case RecallGap: sampling.gap = uint8_t(n); break;
         case RecallTrimEnd: sampling.trim_end = n; break;
@@ -362,6 +416,9 @@ struct Settings {
         case Autosave: autosave = n; break;
         case NotePreview: note_preview = n; break;
         case MuteKind: note_mutes = n; break;
+        case MuteQuantize: mute_quantize = n; break;
+        case FaderLock: fader_lock = n; break;
+        case SeqPads: seq_pads_sequences = n; break;
         case PluginSkins: plugin_skins = n; break;
         case RepeatVelocity: repeat_pressure = n; break;
         case SeqFollow: seq_follow = uint8_t(n); break;
@@ -370,6 +427,8 @@ struct Settings {
         case UsbDirect: usb_direct = n; break;
         case UsbOut: usb_submixes = n; break;
         case FileSharingRow: file_sharing = n; break;
+        case ScreensaverArt: saver_cover = n; break;
+        case ScreensaverRow: screensaver = uint8_t(n); break;
         case DirectLevel: direct_level = uint8_t(n); break;
         default: break;
         }
@@ -409,21 +468,23 @@ struct Settings {
         // pickup= stays for the builds before parity phase 8, which know only that.
         out << "features=" << int(full_features) << "\nlessons=" << int(lessons_done) << "\nusage_log=" << int(usage_log) << "\npad_response=" << int(pad_response) << "\npad_lights=" << int(pad_lights) << "\npad_fade=" << int(pad_fade) << "\ntap_light=" << int(tap_light) << "\nautosave=" << int(autosave)
             << "\npickup=" << int(knob_takeover != Takeover::Instant) << "\nknob_takeover=" << int(knob_takeover)
-            << "\nknob_fx_takeover=" << int(knob_fx_takeover) << "\nfader_takeover=" << int(fader_takeover)
+            << "\nknob_fx_takeover=" << int(knob_fx_takeover) << "\nfader_takeover=" << int(fader_takeover) << "\nfader_lock=" << int(fader_lock)
             << "\nscreen=" << int(screen) << "\npalette=" << int(palette) << "\nfont=" << int(font) << "\nplace_bar=" << int(place_bottom) << "\ncount_in=" << int(count_in) << "\nrec_quantize=" << int(rec_quantize)
-            << "\nzero_snap=" << int(zero_snap) << "\nslice_play=" << int(slice_play) << "\nslice_pattern=" << int(slice_pattern) << "\nchop_mode=" << int(chop_mode) << "\nstems_best=" << int(stems_best) << "\npreview=" << int(preview) << "\ndouble_copies=" << int(double_copies) << "\nclick=" << int(click) << "\nclick_level=" << int(click_level)
+            << "\nzero_snap=" << int(zero_snap) << "\nslice_play=" << int(slice_play) << "\nslice_pattern=" << int(slice_pattern) << "\nchop_mode=" << int(chop_mode) << "\nchop_preview=" << int(chop_preview) << "\nstems_best=" << int(stems_best) << "\npreview=" << int(preview) << "\npreview_level=" << int(preview_level) << "\ndouble_copies=" << int(double_copies) << "\nclick=" << int(click) << "\nclick_level=" << int(click_level)
             << "\ncapture_bars=" << int(capture_bars) << "\ncapture_quantize=" << int(capture_quantise)
-            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nplugin_skins=" << int(plugin_skins)
+            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
             << "\ninput_source=" << int(input.source) << "\nmonitor=" << int(input.monitor) << "\nmonitor_before_mic=" << int(input.before_mic) << "\nthreshold=" << int(input.threshold)
             << "\nrec_length=" << int(input.length) << "\nrec_fx=" << int(input.fx) << "\nrec_gain=" << int(input.gain)
             << "\ninput_track=" << int(input.track) << "\ninput_tap=" << int(input.post)
-            << "\nrecall_grab=" << int(sampling.grab) << "\nrecall_gap=" << int(sampling.gap) << "\nrecall_trim=" << int(sampling.trim_end)
+            << "\nrecall_length=" << int(sampling.length) << "\nrecall_grab=" << int(sampling.grab) << "\nrecall_gap=" << int(sampling.gap) << "\nrecall_trim=" << int(sampling.trim_end)
             << "\nauto_end=" << int(sampling.auto_end) << "\nauto_end_after=" << int(sampling.end_after)
             << "\nsilence_db=" << sampling.silence_db()
             << "\naudio_rate=" << audio_rate << "\naudio_periods=" << int(audio_periods) << "\nusb_volume=" << int(usb_full) << "\nusb_direct=" << int(usb_direct) << "\nusb_out=" << int(usb_submixes) << "\ndirect_level=" << int(direct_level)
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
-            << "\nfile_sharing=" << int(file_sharing)
+            << "\nfile_sharing=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover)
             << "\nscale_keys=" << int(scale_keys) << '\n';
+        if (stock_levels_scale) out << "stock_levels_scale=" << int(stock_levels_scale) << '\n';
+        if (stock_levels_origin != 3) out << "stock_levels_origin=" << int(stock_levels_origin) << '\n';
         write_midi_config(out, midi);
         for (unsigned e = 0; e < engines; ++e) {
             if (favourites[e].none()) continue;
@@ -441,6 +502,7 @@ struct Settings {
         int pickup = -1;          // the old row, read only when the file has none of the new ones
         bool takeovers = false;
         bool features = false; // FEATURES: no row, Full
+        bool mute_row = false;  // Mute quantize: no row, as Rec quantize (mutes followed it before the row)
         auto takeover = [&](int value) { takeovers = true; return Takeover(std::clamp(value, 0, int(Takeover::Count) - 1)); };
         while (std::getline(in, line)) {
             auto eq = line.find('=');
@@ -459,11 +521,14 @@ struct Settings {
             else if (key == "knob_takeover") knob_takeover = takeover(value);
             else if (key == "knob_fx_takeover") knob_fx_takeover = takeover(value);
             else if (key == "fader_takeover") fader_takeover = takeover(value);
+            else if (key == "fader_lock") fader_lock = value != 0;
             else if (key == "pressure") pressure = value != 0;
             else if (key == "repeat_pressure") repeat_pressure = value != 0;
             else if (key == "seq_follow") seq_follow = uint8_t(std::clamp(value, 0, 2));
             else if (key == "note_preview") note_preview = value != 0;
             else if (key == "note_mutes") note_mutes = value != 0;
+            else if (key == "mute_quantize") { mute_quantize = value != 0; mute_row = true; }
+            else if (key == "seq_pads") seq_pads_sequences = value != 0;
             else if (key == "plugin_skins") plugin_skins = value != 0;
             else if (key == "screen") screen = uint8_t(std::clamp(value, 20, 100));
             else if (key == "palette") palette = uint8_t(std::clamp(value, 0, int(ui::palettes.size()) - 1));
@@ -475,8 +540,10 @@ struct Settings {
             else if (key == "slice_play") slice_play = uint8_t(std::clamp(value, 0, 3));
             else if (key == "slice_pattern") slice_pattern = value != 0;
             else if (key == "chop_mode") chop_mode = uint8_t(std::clamp(value, 0, 4));
+            else if (key == "chop_preview") chop_preview = value != 0;
             else if (key == "stems_best") stems_best = value != 0;
             else if (key == "preview") preview = value != 0;
+            else if (key == "preview_level") preview_level = uint8_t(std::clamp(value, 0, 127));
             else if (key == "double_copies") double_copies = value != 0;
             else if (key == "capture_bars") { capture_bars = 0; for (auto n : capture_lengths) if (n && int(n) <= value) capture_bars = n; } // the nearest below; 0 Auto
             else if (key == "capture_quantize") capture_quantise = uint8_t(std::clamp(value, 0, 2));
@@ -492,6 +559,7 @@ struct Settings {
             else if (key == "rec_gain") input.gain = int8_t(std::clamp(value, -12, 24));
             else if (key == "input_track") input.track = uint8_t(std::clamp(value, 0, 15));
             else if (key == "input_tap") input.post = value != 0;
+            else if (key == "recall_length") sampling.length = uint8_t(std::clamp(value, 0, int(SamplingPrefs::length_count) - 1));
             else if (key == "recall_grab") sampling.grab = RecallGrab(std::clamp(value, 0, int(RecallGrab::Count) - 1));
             else if (key == "recall_gap") sampling.gap = uint8_t(std::clamp(value, 0, int(SamplingPrefs::gap_count) - 1));
             else if (key == "recall_trim") sampling.trim_end = value != 0;
@@ -506,9 +574,13 @@ struct Settings {
             else if (key == "audio_periods") { audio_periods = uint8_t(std::clamp(value, 2, 8)); audio_periods = buffers[size_t(buffer_index())]; }
             else if (key == "screen_mirror") mirror = value != 0;
             else if (key == "file_sharing") file_sharing = value != 0;
+            else if (key == "screensaver_art") saver_cover = value != 0;
+            else if (key == "screensaver") screensaver = uint8_t(std::clamp(value, 0, int(screensaver::minutes.size()) - 1));
             else if (key == "mirror_size") mirror_size = uint8_t(std::clamp(value, 0, int(ScreenMirror::size_count) - 1)); // 1920 x 1440 and up: 1280 x 960
             else if (key == "mirror_fps") mirror_fps = value >= 60 ? 60 : 30;
             else if (key == "scale_keys") scale_keys = value != 0;
+            else if (key == "stock_levels_scale") stock_levels_scale = uint8_t(std::clamp(value, 0, 18));
+            else if (key == "stock_levels_origin") stock_levels_origin = uint8_t(std::clamp(value, 0, 15));
             else if (read_midi_config(midi, key, value)) {}
             else if (key.rfind("favourites", 0) == 0) { // favourites3=0,4,12
                 unsigned e = unsigned(std::atoi(key.c_str() + 10));
@@ -520,6 +592,7 @@ struct Settings {
                     if (!item.empty()) { int s = std::atoi(item.c_str()); if (s >= 0 && unsigned(s) < sounds) favourites[e].set(unsigned(s)); }
             }
         }
+        if (!mute_row) mute_quantize = rec_quantize;
         if (!features) full_features = true; // no row: Full (a first install, or a file with only the project to open)
         if (!takeovers && pickup == 0) knob_takeover = knob_fx_takeover = fader_takeover = Takeover::Instant; // "Knob pickup Off"
     }

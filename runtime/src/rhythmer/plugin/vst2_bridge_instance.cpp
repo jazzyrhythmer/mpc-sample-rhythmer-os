@@ -4,7 +4,7 @@
 #include "rhythmer/plugin/vst2_abi.h"
 #include "rhythmer/plugin/host_time.h"
 
-#include <rhythmer_screen.h>
+#include "rhythmer/plugin/screen_ids.h"
 
 #include <algorithm>
 #include <chrono>
@@ -263,7 +263,7 @@ bool Vst2BridgeInstance::hasScreen() const
     return connection->screen != nullptr && bridge::load (connection->screen->hasScreen) != 0;
 }
 
-bool Vst2BridgeInstance::screenDraw (const rhythmer_screen_frame& frame, bool& changed)
+bool Vst2BridgeInstance::screenDraw (const sample_screen_frame& frame, bool& changed)
 {
     if (! hasScreen())
         return false;
@@ -294,7 +294,7 @@ bool Vst2BridgeInstance::screenDraw (const rhythmer_screen_frame& frame, bool& c
     return true;
 }
 
-bool Vst2BridgeInstance::screenInput (const rhythmer_screen_input& input, bool& used)
+bool Vst2BridgeInstance::screenInput (const sample_screen_input& input, bool& used)
 {
     if (! hasScreen())
         return false;
@@ -322,7 +322,7 @@ bool Vst2BridgeInstance::screenControls (std::array<int, 3>& indices)
     for (size_t k = 0; k < 3; ++k) // a VST2 parameter's ID is its index
     {
         const uint32_t id = c.screen->controls[k];
-        indices[k] = id != RHYTHMER_SCREEN_NO_CONTROL && id < (uint32_t) shared->info.numParams ? (int) id : -1;
+        indices[k] = id != SAMPLE_SCREEN_NO_CONTROL && id < (uint32_t) shared->info.numParams ? (int) id : -1;
     }
     return true;
 }

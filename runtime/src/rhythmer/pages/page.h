@@ -19,6 +19,8 @@ struct PageSpec {
     void (*nudge)(Context&, int way); // Minus -1, Plus +1
 };
 const PageSpec& page_spec(PageId page);
+// Rhythmer's own page, whatever the app's profile gives in its place (an app's page can draw over Rhythmer's).
+const PageSpec& rhythmer_page_spec(PageId page);
 // What the pads do on the page in view (Seq held, Pad Bank held and the like come first: shell/shell.cpp).
 using PadJob = void (*)(Context&, unsigned pad, uint8_t velocity, bool down);
 PadJob pad_job(const UiState& ui);
@@ -34,6 +36,7 @@ void draw_exit_sheet(ui::Paint& p, const Snapshot& s);
 constexpr uint32_t key_list_ms = 1200; // how long a key's pages stay listed after a press
 void draw_levels_chords(ui::Paint& p, const Snapshot& s); // 16 Levels held with Chords on: what each pad plays (pages/keys_page.cpp)
 void draw_levels_sheet(ui::Paint& p, const Snapshot& s);  // 16 Levels' FILE and SET (shell/levels_keys.h)
+void draw_colour_sheet(ui::Paint& p, const Snapshot& s);  // TRACK COLOUR (shell/track_colours.h)
 void draw_lesson(ui::Paint& p, const Snapshot& s);     // a lesson's step on B1-B3 or K1-K3 (no lights): the key or the card pulses
 void draw_key_list(ui::Paint& p, const Snapshot& s);   // a soft key of several pages: their names for a moment after a press
 void draw_menu(ui::Paint& p, const Snapshot& s);       // the encoder held: HERE and GO (pages/menu_sheet.cpp)

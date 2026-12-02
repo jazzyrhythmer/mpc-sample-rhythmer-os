@@ -13,6 +13,7 @@
 // of the rest, so undo, a project switch or a removed effect need nothing more.
 #include "rhythmer/shell/mixer_channels.h"
 #include "rhythmer/shell/context.h"
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/delete_jobs.h"
 #include "rhythmer/engine/effect_info.h"
@@ -22,6 +23,7 @@
 #include "rhythmer/plugin/plugin_rack.h"
 #include "rhythmer/plugin/preset_rows.h"
 #include "rhythmer/shell/sample_library.h"
+#include "rhythmer/shell/program_in.h"
 #include "rhythmer/shell/screen_view.h"
 #include "rhythmer/shell/stage_map.h"
 #include "rhythmer/shell/track_copy.h"
@@ -179,7 +181,7 @@ void Context::choose_plugin(const PluginFile& file) {
         std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return char(std::toupper(ch)); });
         tr.name_from(name.c_str());
         if (made) {
-            if (!made->plugin) stage_go(ui, 0, 0); // a new track: B1, its PRESETS (or its face), as a new kit's TRIM
+            if (!made->plugin) stage_go(ui, 0, 0); // a new track: B1's first page (PANEL, else PRESETS or its face), as a new kit's TRIM
             made->track_after = std::make_unique<TrackState>(track_state(*this, t));
             restore_track(*this,t,*made->track_after);
             made->gen_plugins_after.push_back({unsigned(entry),ref,same?made->gen_plugins_before.front().state:std::vector<uint8_t>{}});
@@ -202,7 +204,7 @@ void Context::choose_plugin(const PluginFile& file) {
     dirty = true;
     plugins->sync(project, plugins_asleep());
     notice("Loading " + file.name);
-    if(instrument) {ui.new_for=-1;ui.new_back=PageId::Stage;open(PageId::Stage);ui.back_depth=0;}
+    if(instrument) {ui.plugin_screen_due=uint8_t(entry);ui.new_for=-1;ui.new_back=PageId::Stage;open(PageId::Stage);ui.back_depth=0;}
     else { open(ui.plugin_back); picker_done(); }
 }
 
@@ -260,6 +262,16 @@ void set_presets_folder(UiState& ui, const std::string& folder) {
     ui.presets_folder.fill(0);
     folder.copy(ui.presets_folder.data(), ui.presets_folder.size() - 1);
 }
+// A preset into a plug-in, however it was picked: its name kept with the project (shown again when it is opened), the
+// project changed (the plug-in's state, saved with it, now holds it) and, with Send program change, out on MIDI as
+// `place` in the list, unless it came in by MIDI (`send` false: never sent back).
+void take_program(Context& c, unsigned entry, const PluginProgram& p, unsigned place, bool send) {
+    c.plugins->select_program(entry, p.index);
+    if (entry < max_plugins)
+        std::snprintf(c.project.plugins[entry].preset, sizeof(c.project.plugins[0].preset), "%s", program_key(p).c_str());
+    c.dirty = true;
+    if (send) c.send_program(entry, place);
+}
 } // namespace
 
 // PRESETS opens where the preset picked last is: its folder, its row (plugin/preset_rows.h).
@@ -306,9 +318,7 @@ void Context::choose_plugin_program(int index) {
     if(plugin_frozen_edit(ui.presets_entry))return;
     auto programs = plugins->programs(ui.presets_entry);
     if (index < 0 || size_t(index) >= programs.list.size()) return;
-    const auto& picked=programs.list[size_t(index)];
-    plugins->select_program(ui.presets_entry,picked.index);
-    if(ui.presets_entry<max_plugins)std::snprintf(project.plugins[ui.presets_entry].preset,sizeof(project.plugins[0].preset),"%s",program_key(picked).c_str());
+    take_program(*this, ui.presets_entry, programs.list[size_t(index)], unsigned(index), true);
     ui.plugin_design_page[ui.presets_entry]=0;ui.plugin_design_half[ui.presets_entry]=0;ui.plugin_panel.design=false;
     if(std::string(project.plugins[ui.presets_entry].name)=="Rhythmer Kit"){
         ui.kit_common=false;
@@ -351,13 +361,38 @@ void Context::back_plugin_presets() {
 void Context::pick_plugin_program(unsigned entry, int program) {
     if (!plugins || entry >= max_plugins) return;
     const auto programs = plugins->programs(entry);
-    for (const auto& p : programs.list) {
-        if (p.index != program) continue;
-        plugins->select_program(entry, p.index);
-        std::snprintf(project.plugins[entry].preset, sizeof(project.plugins[0].preset), "%s", program_key(p).c_str());
-        dirty = true;
+    for (size_t n = 0; n < programs.list.size(); ++n) {
+        if (programs.list[n].index != program) continue;
+        take_program(*this, entry, programs.list[n], unsigned(n), true);
         return;
     }
+}
+
+void Context::send_program(unsigned entry, unsigned place) {
+    if (!ui.settings.midi.send_program || entry >= max_plugins || programs_out.size() >= 64) return;
+    const uint16_t channels = program_channels(project, ui.settings.midi, entry);
+    for (unsigned ch = 1; ch <= 16; ++ch)
+        if ((channels >> (ch - 1)) & 1) programs_out.push_back({uint8_t(ch), place});
+}
+
+void Context::midi_program(uint16_t tracks, unsigned place) {
+    if (!plugins) return;
+    uint32_t still = 0; // frozen tracks
+    for (unsigned t = 0; t < track_count; ++t) if (frozen(t)) still |= 1u << t;
+    const uint32_t entries = program_entries(project, tracks, still);
+    std::string said;
+    for (unsigned e = 0; e < max_plugins; ++e) {
+        if (!((entries >> e) & 1)) continue;
+        const auto programs = plugins->programs(e);
+        if (place < programs.list.size()) {
+            take_program(*this, e, programs.list[place], place, false); // in by MIDI: not sent back
+            said = "Program " + std::to_string(place + 1) + ": " + programs.list[place].name;
+        } else if (said.empty()) {
+            said = programs.list.empty() ? (programs.finding ? "Looking for presets" : "No presets in this plug-in")
+                                         : "No preset " + std::to_string(place + 1);
+        }
+    }
+    if (!said.empty()) notice(said);
 }
 
 // Companion screens (plugin/companion_screen.h) ask; the shell makes the change as a pot turn on the plug-in's card
@@ -375,6 +410,7 @@ void Context::companion_requests() {
         apply(b, int(std::lround(std::clamp(r.value, 0.0f, 1.0f) * plugin_param_max)));
     }
     if (const auto why = plugins->screen_notice(); !why.empty()) notice(why);
+    if (const auto again = plugins->reload_notice(); !again.empty()) notice(again); // its file changed on the card
 }
 
 // An input on a plug-in's own screen: handed to it. False when the page in view is not one (the page's own job then).
@@ -386,7 +422,7 @@ bool Context::plugin_screen_input(ScreenKey key, int value) {
 }
 
 // MUTE or ERASE tapped on a plug-in's own page (not an effect's strip, where the chain's own jobs act): handed to it
-// when its page takes that button (rhythmer_screen.h keys()), asked now rather than from the panel's last refresh.
+// when its page takes that button (sample_screen.h keys()), asked now rather than from the panel's last refresh.
 bool Context::plugin_screen_key(ScreenKey key) {
     const auto at = plugin_screen_place(project, ui);
     if (at.entry < 0 || at.area != 0 || !plugins || !ui.plugin_panel.screen) return false;
@@ -443,6 +479,7 @@ void Context::plugins_tick(uint32_t at) {
         if (const auto at = plugin_screen_place(project, ui); at.entry >= 0) {
             view.entry = uint8_t(at.entry);
             view.area = at.area;
+            view.rows = at.area ? app_profile().plugin_strip_rows : app_profile().plugin_page_rows;
             view.shift = ui.shift;
             view.playing = host.playing();
             view.colour = ui::track_colour(ui.track).getARGB() & 0xffffffu;
@@ -451,16 +488,19 @@ void Context::plugins_tick(uint32_t at) {
         plugins->screen_view(view);
     }
     companion_requests();
-    if (at - plugin_panel_at < 50) return; // the cards' texts twenty times a second
+    // The cards' texts twenty times a second; at once for another plug-in in focus, so a track whose plug-in draws its
+    // own screen opens on PANEL, not on PRESETS for a moment (shell/features.h, plugin_screen_staged()).
+    const int entry = plugin_in_focus();
+    if (at - plugin_panel_at < 50 && (entry < 0 || unsigned(entry) == ui.plugin_panel.entry)) return;
     plugin_panel_at = at;
     { // the selected track's drum voices, for Keys and the pad lights (loaded after the pick, so asked each time)
         const auto& t = track();
         if (t.engine == EngineKind::Plugin && drum_pads(t)) plugins->drum_voices(t.plugin, ui.drum_voices);
         else if (ui.drum_voices.entry != no_plugin) ui.drum_voices = DrumVoices {};
     }
-    int entry = plugin_in_focus();
-    if (entry < 0) { ui.plugin_panel = PluginPanel {}; return; }
+    if (entry < 0) { ui.plugin_panel = PluginPanel {}; ui.plugin_screen_due = no_plugin; return; }
     refresh_plugin_panel(unsigned(entry)); // clamped to its rows
+    plugin_screen_first(project, ui);
     if(ui.page==PageId::PluginPresets){auto programs=plugins->programs(ui.presets_entry);
         ui.presets_rows_count=uint16_t(std::min<size_t>(65535,preset_rows(programs.list,presets_folder(ui),programs.current).size()));
         if(ui.presets_cursor>=ui.presets_rows_count)ui.presets_cursor=ui.presets_rows_count?ui.presets_rows_count-1:0;

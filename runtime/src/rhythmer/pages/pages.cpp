@@ -2,14 +2,22 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/pages/common.h"
 #include "rhythmer/pages/pages.h"
+#include "rhythmer/shell/app_profile.h"
 
 namespace rhythmer {
 
 PadJob pad_job(const UiState& ui) {
+    if (ui.chop_held && ui.page == PageId::Stage) return page_spec(PageId::Chop).pad; // the stock app's Chop mode: slices on every Sample mode page
     return page_spec(ui.page).pad;
 }
 
 const PageSpec& page_spec(PageId page) {
+    if (const auto own = app_profile().page_spec) // an app built from Rhythmer's code with its own page (shell/app_profile.h)
+        if (const PageSpec* spec = own(page)) return *spec;
+    return rhythmer_page_spec(page);
+}
+
+const PageSpec& rhythmer_page_spec(PageId page) {
     switch (page) {
     case PageId::Keys: return keys_page;
     case PageId::Sounds: return sounds_page;

@@ -13,10 +13,10 @@
 // down) erases the thing in focus: Roll's note, Steps' step under the
 // cursor, Step Edit's event, the pattern on Patterns, the track on Tracks,
 // the scene on Scenes, the loop on the Looper, the effect in a chain, the
-// slice on Chop, the layer on LAYERS, the target on MOD, the project on
-// Project (Delete: tap again), the file or folder under the cursor on
-// Samples and on the plug-in picker, deleted from the card
-// (shell/delete_jobs.h). Song keeps its own (the clip, on the press).
+// point under Motion's cursor, the slice on Chop, the layer on LAYERS, the
+// target on MOD, the project on Project (Delete: tap again), the file or
+// folder under the cursor on Samples and on the plug-in picker, deleted from
+// the card (shell/delete_jobs.h). Song keeps its own (the clip, on the press).
 // What can be lost asks first, as Erase + pad does.
 //
 // Shift + Erase copies what the page holds. Pad Bank held: tracks; Seq
@@ -32,7 +32,7 @@ class Context;
 
 // What Shift + Erase copies here. The first six arm a copy (the source, then
 // where); the rest copy at once.
-enum class CopyHere : uint8_t { None, Pads, Patterns, Tracks, Keys, Steps, Scenes, Clip, Project, Effect, Slice };
+enum class CopyHere : uint8_t { None, Pads, Patterns, Tracks, Keys, Steps, Scenes, Clip, Project, Effect, Slice, Bars };
 
 // `kit_pads`: the pads play the selected kit (Shell::kit_pads); `key_pads`: they play a synth's keys (Shell::key_pads).
 inline CopyHere copy_here(const Project& project, const UiState& ui, bool kit_pads, bool key_pads) {
@@ -46,6 +46,7 @@ inline CopyHere copy_here(const Project& project, const UiState& ui, bool kit_pa
     case PageId::Roll: return t.used() ? CopyHere::Keys : CopyHere::None;
     case PageId::Song:
         if (ui.song_export) return CopyHere::None;
+        if (project.song.looping()) return CopyHere::Bars; // issue 60: the loop range's bars, on the lane or every lane
         return project.song.clip_at(ui.track % track_count, ui.song_cursor) >= 0 ? CopyHere::Clip : CopyHere::None;
     case PageId::Project: return ui.project_list && !ui.move_open ? CopyHere::Project : CopyHere::None;
     case PageId::Mixer: // its FX block: the lit effect, as on its FX page
@@ -73,7 +74,7 @@ inline bool erase_tap_page(const UiState& ui) {
     case PageId::Mixer: return mixer_fx_lit(ui); // its FX block: the lit effect
     case PageId::Roll: case PageId::StepEdit: case PageId::Patterns: case PageId::Scenes:
     case PageId::Looper: case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx:
-    case PageId::Chop: case PageId::LayersPage: case PageId::ModPage:
+    case PageId::Chop: case PageId::LayersPage: case PageId::ModPage: case PageId::Motion:
     case PageId::Samples: case PageId::Plugins:
         return true;
     case PageId::Project: return ui.project_list && !ui.move_open;

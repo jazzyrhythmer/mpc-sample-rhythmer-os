@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Rhythmer entry point: the sample-base runtime (base/src/runtime/) hosting
 // RhythmerApp, plus Rhythmer's own tools (--self-test, previews, sound check).
 #include "runtime/app.h"

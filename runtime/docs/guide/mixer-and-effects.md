@@ -45,7 +45,8 @@ mixer. It is also pad 9 (**MIXER**) on the Menu's **GO**.
 
 The mixer opens on the strips: every channel of the row side by side, each
 with its number, a stereo meter, its fader and **M** or **S** when on. The
-selected channel's strip is lit.
+selected channel's strip is lit. Its name shows in its colour next to
+**SELECT**.
 
 Hold **+** to open the selected channel's card. Hold **−** to go back to the
 strips. The mixer stays on the view you left it on until Rhythmer restarts.
@@ -71,9 +72,9 @@ when you pick another channel.
 
 | Control | Does |
 | --- | --- |
-| Pads | Select a channel. No sound. An empty track opens its [new track cards](tracks.md#make-a-new-track). |
+| Pads | Select a channel. No sound. An empty track is only selected: push the encoder for its [new track cards](tracks.md#make-a-new-track). **B1** (**CANCEL**) there comes back to the mixer. |
 | Encoder | Turn: select the next channel. |
-| Encoder push | EQ or COMP: on or off. FX: edit the lit effect on its FX page; on the **+**, the effect picker. |
+| Encoder push | EQ or COMP: on or off. FX: edit the lit effect on its FX page; on the **+**, the effect picker. An empty track: its new track cards. |
 | **SHIFT** + encoder push | Name the selected track (see [Naming](projects-and-files.md#naming)). |
 | **−** / **+** | Move through the lit block: SENDS and COMP their first and second row, EQ its three groups, FX its effects and the **+**. Acts when you let go. |
 | Hold **+** | The card. |
@@ -332,6 +333,21 @@ sim**, add the Neural Amp Modeler plug-in (see
 
 ![A keyed compressor on a track](../images/screens/rackkey.png)
 
+### Flatten a pad
+
+On a kit, the pad's own chain page has **SHIFT** + **B1** (**FLATTEN**). It
+plays the last pad hit once at full velocity and saves the sound as a new
+sample in `Samples/Flattened`: its layers, tune, warp, envelopes, filter,
+Cloud and its own effects. The new sample goes on the same pad, those
+settings go back to their defaults and the chain is emptied, which frees its
+four slots and the CPU they took. Volume, pan, sends, output, velocity,
+offset, mute group, Mono / Poly, Pad Link and colour stay as they were. A
+looping pad keeps looping. Motion recorded for the settings it baked is
+cleared.
+
+**SHIFT** + **B1** again while it works cancels. Undo (**SHIFT** + **−**)
+puts the pad, its effects and its Motion back.
+
 ## Knob FX
 
 Press **KNOB FX** to turn on Knob FX mode. **K1**–**K3** control one
@@ -402,7 +418,8 @@ hits along the bottom.
 The fader controls the last knob you turned on the selected track: an
 engine parameter, an effect, a pad value, the level, pan or a send. Some
 pages give it their own job: the selected channel's level on the mixer, A
-to B on Knob FX, the amount on the Compressor and the mix on Flex Beat.
+to B on Knob FX, the amount on the Compressor, the mix on Flex Beat and the
+preview level in the sample browser.
 
 Press **SHIFT** + **Pad 9** to open the **Fader** page. It shows the value
 the fader follows, its name and the fader. Press **SHIFT** + **Pad 9** again
@@ -410,8 +427,14 @@ to close it.
 
 ![The Fader page](../images/screens/fader.png)
 
-- **K1**–**K3** are the track's favourite values. Turn one, or any knob on
-  any page, and the fader takes it.
+- **K1**–**K3** are the track's favourite values. Turn one and the fader
+  takes it. Any knob on any page does the same while the fader is not
+  pinned.
+- **B1** (**LOCK**) locks the fader to the volume of the last pad you
+  played, on every page except the mixer, where it still controls the
+  selected channel's level. Knobs and fader targets do not change it. On a
+  track without pads it controls the track level. The lock applies to all
+  tracks and is also in Settings, **KNOBS**, Fader lock.
 - **B2** (**PIN**) keeps the fader on its current target.
 - **B3** (**FADER**) turns the fader on or off.
 - Turn the encoder to choose a fader target. On a kit track: Pad Volume,

@@ -74,6 +74,14 @@ The same page updates Rhythmer: drop the release zip on **Update**, press
 **Send**, then press **INSTALL** on the MPC. Its **Quickstart** and
 **Manual** tabs hold this guide.
 
+A new build of a plug-in a track uses takes over by itself. Copy it over the
+old file on the card (from this page, over card access, or any other way)
+and a moment after the copy ends Rhythmer opens it again, with the sound it
+had. The header shows **Reloaded** and the plug-in's name. That track is
+silent while the plug-in opens. Rhythmer looks only at the plug-in's own file
+(a bundle's library), not at the folders beside it: after changing those,
+pick the plug-in again with **SAMPLE SELECT**.
+
 ## Plug-in instruments
 
 1. Select an empty track with **PAD BANK** + pad. Stage shows the
@@ -101,9 +109,10 @@ On Stage's **PRESETS** page, Rhythmer instruments show their artwork and main so
 
 To replace an instrument, SAMPLE SELECT opens the picker. The preset list also has B2 PLUG-INS; TRACKS → B1 TRACK SETUP offers CHANGE PLUG-IN and TRACK TYPE. Replacement preserves the patterns; DELETE TRACK is a separate confirmed action.
 
-**EDIT**: once you pick a plug-in, Stage opens on **EDIT**, the third page
+**EDIT**: once you pick a plug-in, Stage opens on **EDIT**, the last page
 under **B1**. A plug-in that draws its own screen shows it on **PANEL**, the
-page before (see [A plug-in's own screen](#a-plug-ins-own-screen)).
+first page under **B1**, and Stage moves there as soon as the plug-in is open
+(see [A plug-in's own screen](#a-plug-ins-own-screen)).
 
 ![EDIT: a plug-in's parameters](../images/screens/pluginedit.png)
 
@@ -206,9 +215,15 @@ Some plug-ins draw their own page on the MPC Sample. Rhythmer keeps **B1**–**B
 and draws nothing over the plug-in's knobs: the plug-in shows where a pot sits
 until it reaches its value. **K1**–**K3** turn the three parameters it names.
 
-- **On a plug-in track**: on Stage, **B1** goes **PRESETS**, **PANEL** (its
-  page), **EDIT** (Rhythmer's pages of its parameters). On its page the
-  encoder, its push and **−** / **+** are the plug-in's.
+- **On a plug-in track**: on Stage, **B1** goes **PANEL** (its page),
+  **PRESETS**, **EDIT** (Rhythmer's pages of its parameters). **PANEL** comes
+  first: the track opens on the plug-in's own page, presets and all, when
+  you pick the plug-in and when you come back to the track. On its page the
+  encoder, its push and **−** / **+** are the plug-in's. A page with a list of
+  its own (an effect chain inside the plug-in) can take **MUTE** and
+  **ERASE** taps too: **MUTE** switches the lit item off or on, **ERASE**
+  removes it, and **ERASE** lights while it can. Held with pads, **MUTE**
+  still mutes tracks.
 
 ![PANEL: a plug-in's own page](../images/screens/stagepluginpanel.png)
 

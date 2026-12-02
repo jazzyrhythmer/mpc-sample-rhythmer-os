@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/model/pad_params.h"
 #include "rhythmer/model/pattern.h"
 #include "rhythmer/shell/ui_state.h"
@@ -23,7 +24,7 @@ void mute_button(Context& c, bool pressed);
 bool mute_effect(Context& c);
 // Whether mute mode works on kit pads here: the pads play the selected
 // track's kit (`kit_pads`), and the page is not one about tracks (Stage, Mix).
-inline bool mute_on_kit(const UiState& ui, bool kit_pads) { return kit_pads && ui.page != PageId::Tracks && ui.page != PageId::Mixer; }
+inline bool mute_on_kit(const UiState& ui, bool kit_pads) { return (kit_pads || stock_controls()) && ui.page != PageId::Tracks && ui.page != PageId::Mixer; }
 // A Rhythmer Kit uses the existing 64 drum-note slots, but never sampler pad data.
 inline bool rhythmer_kit_mute(const Project& p,const UiState& ui,bool key_pads) {
     const auto& t=p.tracks[ui.track%track_count];

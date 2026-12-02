@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "drivers/kernel_module.h"
 #include <fcntl.h>
 #include <spawn.h>
@@ -37,6 +38,15 @@ std::string kernel_module::running_release() {
 }
 
 bool kernel_module::loaded(const std::string& name) { return access(("/sys/module/" + name).c_str(), F_OK) == 0; }
+
+bool kernel_module::pinned(const std::string& enforce) {
+    int fd = open(enforce.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false; // no LoadPin in this kernel
+    char value = 0;
+    bool on = read(fd, &value, 1) == 1 && value == '1';
+    close(fd);
+    return on;
+}
 
 bool kernel_module::load(const std::string& name, std::initializer_list<Image> images, std::string* error) {
     if (loaded(name)) return true;

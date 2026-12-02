@@ -11,6 +11,7 @@
 #include "rhythmer/model/scales.h"
 #include "rhythmer/pages/common.h"
 #include "rhythmer/pages/sampler_common.h"
+#include "rhythmer/ui/covers.h"
 #include <algorithm>
 #include <cmath>
 
@@ -150,6 +151,7 @@ float fact(Paint& p, float x, float y, const juce::String& number, const juce::S
 // What the instrument is: its format, zones, files (or how many are read), layers and round robin.
 void facts_row(Paint& p, const LoadedSample& m, float y) {
     float x = px;
+    if (draw_cover(p, m.path, x, y - 2, 18, 18, 2)) x += 24; // its expansion's cover (mock 5B), once it is in
     auto tag = format_tag(m.path);
     if (tag.isNotEmpty()) {
         auto ts = caps_text(colour::sec);

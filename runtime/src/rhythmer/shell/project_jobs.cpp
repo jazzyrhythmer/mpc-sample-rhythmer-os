@@ -4,7 +4,9 @@
 // New project asks first (B3 DO IT, B1 CANCEL), and Load Kit takes another
 // project's kit (pads, samples, their effects; no patterns) onto the
 // selected track as one undo; a bank file loads into one bank of it. Push on an MPC kit in the browser
-// asks first (the LOAD KIT sheet): which of its filled banks go into which of the track's banks, or all of it.
+// asks first (the LOAD KIT sheet): which of its filled banks go into which of the track's banks, or all of it;
+// so does a bank file of several banks.
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/card_access.h"
 #include "rhythmer/shell/context.h"
@@ -75,6 +77,7 @@ void Context::load_kit(const Project& from, const std::string& name) {
     if (kit_ask && track().engine == EngineKind::Sampler) { // the LOAD KIT sheet: its filled banks, the bank in view gets the first
         kit_ask = false;
         kit_held = std::make_unique<Project>(from);
+        banks_held.reset();
         auto& sheet = ui.kit_sheet;
         sheet = UiState::KitSheet {};
         std::snprintf(sheet.name, sizeof(sheet.name), "%s", name.c_str());
@@ -104,14 +107,18 @@ void Context::load_kit(const Project& from, const std::string& name) {
     if (ui.track == target && (ui.page == PageId::Project || ui.page == PageId::Samples)) {open(PageId::Stage);ui.back_depth=0;stage_go(ui,0,0);} // the kit's sound (Sample held shows its pads)
 }
 
-// LOAD on the LOAD KIT sheet: each bank of the track given one of the kit's gets that bank's filled pads, as one undo.
-void Context::load_kit_banks() {
+// LOAD on the LOAD KIT sheet: each bank of the track given one of the kit's gets that bank's filled pads, as one undo;
+// a bank file's banks replace theirs whole, as Load Bank does. `whole`: WHOLE KIT of a bank file, each of its banks
+// into the bank it was saved from and the track's other banks emptied.
+void Context::load_kit_banks(bool whole) {
     ui.sheet_open = false;
     std::unique_ptr<Project> from = std::move(kit_held);
-    const auto into = ui.kit_sheet.into;
+    std::unique_ptr<BankSet> set = std::move(banks_held);
+    auto into = ui.kit_sheet.into;
+    if (whole) for (unsigned b = 0; b < sampler_banks; ++b) into[b] = ui.kit_sheet.pads[b] ? int8_t(b) : int8_t(-1);
     const std::string name = ui.kit_sheet.name;
     int k = from ? kit_track(*from) : -1;
-    if (k < 0) return;
+    if (k < 0 && !set) return;
     if (track().engine != EngineKind::Sampler) { notice("Load Kit: kit tracks"); return; }
     if (ui.recording) { notice("Load Kit: not in a take"); return; }
     unsigned banks = 0, last = 0;
@@ -124,10 +131,11 @@ void Context::load_kit_banks() {
     edit.track_before = std::make_unique<TrackState>(track_state(*this, ui.track));
     auto next = std::make_unique<TrackState>(*edit.track_before);
     KitImport result;
-    for (unsigned b = 0; b < sampler_banks; ++b) {
+    auto slot_for = [&](const SampleRef& ref) { return sample_slot(ref.path, ref.name); };
+    if (set) result = import_banks(*set, into, whole, next->track, slot_for);
+    else for (unsigned b = 0; b < sampler_banks; ++b) {
         if (into[b] < 0) continue;
-        auto r = import_kit_bank(*from, unsigned(k), unsigned(into[b]), b, next->track,
-                                 [&](const SampleRef& ref) { return sample_slot(ref.path, ref.name); });
+        auto r = import_kit_bank(*from, unsigned(k), unsigned(into[b]), b, next->track, slot_for);
         result.pads += r.pads; result.missing += r.missing;
     }
     next->track.bank = uint8_t(last); // the pads play the bank loaded last
@@ -159,6 +167,22 @@ void Context::load_bank_file(const std::string& path, const std::string& name) {
     bank_from = path;
     library->read_bank(path);
     notice("Loading " + name);
+}
+
+// A bank file of several banks (Save Bank's SAVE with banks picked): the LOAD KIT sheet, each of its banks going into
+// the bank it was saved from, as WHOLE KIT would put them.
+void Context::load_bank_set(std::unique_ptr<BankSet> set, const std::string& name) {
+    if (track().engine != EngineKind::Sampler) { notice("Load Bank: kit tracks"); return; }
+    if (ui.recording) { notice("Load Bank: not in a take"); return; }
+    kit_held.reset();
+    auto& sheet = ui.kit_sheet;
+    sheet = UiState::KitSheet {};
+    std::snprintf(sheet.name, sizeof(sheet.name), "%s", name.c_str());
+    sheet.pads = bank_set_pads(*set);
+    for (unsigned b = 0; b < sampler_banks; ++b) if (sheet.pads[b]) sheet.into[b] = int8_t(b);
+    banks_held = std::move(set);
+    ui.sheet_open = true;
+    ui.sheet_row = 0; // LOAD
 }
 
 void Context::load_bank(const BankFile& bank, const std::string& name) {

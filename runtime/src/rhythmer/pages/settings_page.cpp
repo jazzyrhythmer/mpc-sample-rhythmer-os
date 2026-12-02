@@ -3,11 +3,12 @@
 // SETTINGS (Shift + Pad 8): Rhythmer's own settings, kept on the card next
 //   to the projects, as eight doors (four by two): PADS (response, pressure,
 //   Repeat velocity, the pad lights, their fade, the Tap Tempo light), SEQ
-//   (Rec quantize, as Shift + Pad 10; Follow: Step Edit and Roll with the playhead; what Double Seq puts in the
+//   (Rec quantize, as Shift + Pad 10; Follow: Step Edit and Roll with the playhead; Mute quantize: mutes and solos on
+//   the next step of Q while playing; what Double Seq puts in the
 //   new half, how many bars Capture keeps and how it puts them on the grid),
 //   KNOBS (how the knobs,
 //   Knob FX and the fader take over a value: Pickup, Scaled, Instant),
-//   SCREEN (palette, brightness, where the place bar sits, and Screen Mirror:
+//   SCREEN (palette, brightness, the screensaver, where the place bar sits, and Screen Mirror:
 //   the screen as a USB webcam for a computer, on or off, its size and rate;
 //   under the rows, while it is on, how it goes: ready, live, paused while
 //   the card is shared), AUDIO (the
@@ -52,14 +53,14 @@ constexpr int8_t none = -1;
 const std::array<Door, 8> doors {{
     {Icon::Pads, "PADS", ROWS(Settings::PadResponse, Settings::PadPressure, Settings::RepeatVelocity, Settings::PadLights, Settings::PadFade,
                               Settings::TapLight)},
-    {Icon::Pattern, "SEQ", ROWS(Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::DoubleSeq,
-                            Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave)},
-    {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover)},
-    {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror,
+    {Icon::Pattern, "SEQ", ROWS(Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::MuteQuantize, Settings::SeqPads,
+                            Settings::DoubleSeq, Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave)},
+    {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover, Settings::FaderLock)},
+    {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::ScreensaverRow, Settings::ScreensaverArt, Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror,
                                   Settings::MirrorSize, Settings::MirrorRate)},
     {Icon::Speaker, "AUDIO", ROWS(Settings::SampleRate, Settings::AudioBuffer, Settings::UsbVolume, Settings::UsbOut, Settings::UsbDirect, Settings::DirectLevel,
                                   Settings::FileSharingRow)},
-    {Icon::Mic, "SAMPLING", ROWS(Settings::RecallGrabRow, Settings::RecallGap, Settings::RecallTrimEnd, Settings::TakeAutoEnd, Settings::AutoEndAfter,
+    {Icon::Mic, "SAMPLING", ROWS(Settings::RecallLength, Settings::RecallGrabRow, Settings::RecallGap, Settings::RecallTrimEnd, Settings::TakeAutoEnd, Settings::AutoEndAfter,
                                  Settings::SilenceBelow)},
     {Icon::Din, "MIDI", {none}},  // MIDI Config's own page
     {Icon::Info, "ABOUT", {none}}, // the About page
@@ -71,7 +72,7 @@ void trouble(Paint& p, float right, float cy, unsigned count);
 // Screen Mirror, under SCREEN's rows while it is on: how it goes (the runtime's state). Amber when it waits on the card or failed, and
 // IN USE (a lock) while a change made in the rows waits for the computer to close the camera (never unplugged under
 // an app showing it); the size offered only when a JPEG size fell back to 640 x 480 (no JPEG encoder), else the row
-// above says it.
+// above says it. Over the network (firmware 1.4, no webcam) it names the page instead: rhythmer.local/mirror.
 void mirror_line(Paint& p, const Snapshot& s, float x, float y, float w) {
     float cy = y + list_row_h / 2, right = x + w - 9;
     auto state = MirrorState(s.mirror_state);
@@ -90,6 +91,13 @@ void mirror_line(Paint& p, const Snapshot& s, float x, float y, float w) {
     Icon glyph = s.mirror_held ? Icon::Lock : trouble_now ? Icon::Warn : Icon::Laptop;
     icon(p, glyph, x + 10, cy - 7, 14, trouble_now || s.mirror_held ? colour::amber : colour::sec, 1.4f);
     p.text(word, x + 30, y, 120, list_row_h, caps_text(c));
+    if (s.mirror_network && (state == MirrorState::Waiting || state == MirrorState::Streaming)) { // where a browser, OBS or VLC finds it
+        auto style = plain(colour::sec, type::body, Weight::SemiBold);
+        juce::String where = "rhythmer.local/mirror";
+        float ww = p.width(where, style);
+        p.text(where, right - ww, y, ww + 1, list_row_h, style);
+        return;
+    }
     if (state == MirrorState::Off || state == MirrorState::Failed || !s.mirror_fallback) return;
     juce::String size = juce::String(s.mirror_width) + " x " + juce::String(s.mirror_height);
     auto style = plain(colour::amber, type::body, Weight::SemiBold);
@@ -162,7 +170,7 @@ void rows_draw(Paint& p, const Snapshot& s) {
         float vw = p.width(value, style), vx = x + w - 9 - vw;
         p.text(value, vx, y, vw + 1, list_row_h, style);
         if (row == Settings::Palette) // the palette's first track colours
-            for (unsigned t = 0; t < 4; ++t) p.fill(vx - 10 - (4 - t) * 9.5f, y + 8, 7, 7, track_colour(t), 2);
+            for (unsigned t = 0; t < 4; ++t) p.fill(vx - 10 - (4 - t) * 9.5f, y + 8, 7, 7, slot_colour(t), 2);
     }
     if (count > shown) { // more rows than the screen: a bar in the right margin, an arrow where more waits
         float top = zone::picture_y + 1, height = shown * (list_row_h + list_row_gap) - list_row_gap;
@@ -226,7 +234,7 @@ void look_draw(Paint& p, const Snapshot& s) {
             m.items[n] = card_item(Icon::None, faces[n].name, faces[n].em > 0 ? "PIXEL" : "", n == m.current);
     }
     m.detail = juce::String(m.current + 1) + " / " + juce::String(m.count);
-    m.accent = track_colour(0);
+    m.accent = slot_colour(0);
     card_sheet(p, m);
 }
 

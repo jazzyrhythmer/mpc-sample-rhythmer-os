@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 """Make the plug-in support pack Rhythmer carries inside its binary
 (src/rhythmer/plugin/plugin_support.h):
 
@@ -38,7 +39,7 @@ def bridge(out):
         raise SystemExit("no arm-linux-gnueabihf-g++: build in Rhythmer's image (tools/plugin_support/Dockerfile)")
     (out / "armhf").mkdir(parents=True, exist_ok=True)
     subprocess.run([compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", f"-I{ROOT / 'src'}",
-                    f"-I{ROOT / 'sdk/rhythmer-screen'}", "-pthread",
+                    f"-I{ROOT / 'sdk/sample-plugin-sdk/include'}", f"-I{ROOT / 'sdk/sample-plugin-sdk/host/include'}", "-pthread",
                     "-o", str(out / "vst2_bridge32"), str(ROOT / "src/rhythmer/plugin/bridge32/vst2_bridge32.cpp"), "-ldl"],
                    check=True)
     for name in RUNTIME:

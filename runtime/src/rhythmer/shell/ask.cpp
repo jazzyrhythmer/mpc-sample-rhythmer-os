@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/bindings.h"
 #include "rhythmer/shell/mix_hub.h"
@@ -9,8 +10,10 @@
 #include "rhythmer/plugin/plugin_rack.h"
 #include "rhythmer/shell/project_store.h"
 #include "rhythmer/shell/step_edit.h"
+#include "rhythmer/shell/stock_song.h"
 #include "rhythmer/shell/track_copy.h"
 #include "rhythmer/shell/update.h"
+#include <algorithm>
 
 namespace rhythmer {
 
@@ -42,6 +45,11 @@ bool ask_button(Context& c, SurfaceButton button) {
     auto& ui = c.ui;
     if (ui.ask == UiState::Ask::None) return false;
     if (button == B::Play || button == B::Stop) return false; // the transport still answers
+    if (ui.ask == UiState::Ask::Flatten && (button == B::Minus || button == B::Plus)) { // the tail, a second a press
+        ui.ask_target = std::clamp<int32_t>(ui.ask_target + (button == B::Plus ? 1 : -1), 0, flatten_tail_max);
+        return true;
+    }
+    if (ui.ask == UiState::Ask::Flatten && button == B::WheelPush && !ui.shift) return true; // the wheel sets the tail: no key under it
     // Shift + Push is Back, even when a destructive answer is highlighted.
     // Reuse B1's cancellation path, including update deferral.
     if (button == B::WheelPush) {
@@ -74,10 +82,16 @@ bool ask_button(Context& c, SurfaceButton button) {
         if (ui.ask == UiState::Ask::InstallUpdate && c.updates) c.updates->decline();
         if(ui.ask==UiState::Ask::BreakLength){ui.break_pending=-1;ui.break_job_track=-1;}
         if (ui.ask == UiState::Ask::Rechop) c.chop_pending = nullptr; // the slices stay as they are
+        if (ui.ask == UiState::Ask::MissingSamples && c.store) { c.store->settle_missing(false); c.kit_from.clear(); } // ABORT: the open project stays
+        if (ui.ask == UiState::Ask::OverwriteMixdown) { // No: the name sheet again, as the stock app's
+            ui.ask = UiState::Ask::None;
+            stock_song_rename(c, ui.ask_name.data());
+            return true;
+        }
         ui.ask = UiState::Ask::None;
         return true;
     }
-    if (button == B::TopMiddle && ui.ask == UiState::Ask::NewProject) { // KIT: a new project with the factory kit on track 1
+    if (button == B::TopMiddle && ui.ask == UiState::Ask::NewProject && !app_profile().stock_projects) { // KIT: a new project with the factory kit on track 1 (the stock app has No and Yes only)
         ui.ask = UiState::Ask::None;
         c.start_new_project(true);
         return true;
@@ -105,6 +119,12 @@ bool ask_button(Context& c, SurfaceButton button) {
     }
     else if (kind == UiState::Ask::InstallUpdate) begin_update(c); // shell/update.h
     else if (kind == UiState::Ask::BreakLength) c.gen_break_begin();
+    else if (kind == UiState::Ask::MissingSamples && c.store) c.store->settle_missing(true); // RESOLVE: opened without them
+    else if (kind == UiState::Ask::OverwriteMixdown) { c.mixdown_overwrite = true; c.mixdown(ui.ask_name.data()); } // Yes: written over
+    else if (kind == UiState::Ask::Flatten) { // the stock app's Resample Pad, with the tail asked (offered again next time)
+        ui.flatten_tail = std::clamp<int32_t>(ui.ask_target, 0, flatten_tail_max);
+        c.flatten_pad();
+    }
     else if (kind == UiState::Ask::Rechop) { // issue 24 (3b): the change asked about, and no more asking this visit
         ui.chop_rechop_ok = true;
         auto change = std::move(c.chop_pending);
@@ -139,10 +159,13 @@ std::string ask_title(const Project& project, const UiState& ui) {
     case UiState::Ask::ClearTrack: return std::string(ui.page==PageId::TrackActions?"Delete track ":"Clear track ") + std::to_string(ui.ask_target % track_count + 1) + "?";
     case UiState::Ask::InstallUpdate: return std::string("Update to ") + ui.update.version + "?";
     case UiState::Ask::BreakLength: return "Replace A with " + std::to_string(ui.break_job_bars) + " bars?";
+    case UiState::Ask::OverwriteMixdown: return "Sample Already Exists";
+    case UiState::Ask::Flatten: return "Flatten pad " + key_label(t, int(t.last_pad % sampler_pads)) + "?";
     case UiState::Ask::Unfreeze: return "Unfreeze track " + std::to_string(ui.ask_target % track_count + 1) + "?";
     case UiState::Ask::DeleteFile: return std::string("Delete ") + ui.ask_name.data() + "?";
     case UiState::Ask::ReplacePlugin: return std::string("Replace ") + ui.ask_name.data() + "?";
     case UiState::Ask::Rechop: return std::string("Rechop ") + (ui.chop_sample < sample_slots ? project.samples[ui.chop_sample].name : "") + "?";
+    case UiState::Ask::MissingSamples: return ui.ask_target == 1 ? "Sample not found" : std::to_string(ui.ask_target) + " samples not found.";
     default: return {};
     }
 }
@@ -181,6 +204,10 @@ std::string ask_detail(const Project& project, const UiState& ui, const Pattern&
     if (ui.ask == UiState::Ask::NewProject) return "The open project closes after SAVE or DISCARD.";
     if (ui.ask == UiState::Ask::Rechop)
         return std::to_string(ui.ask_target) + (ui.ask_target == 1 ? " slice hit changes" : " slice hits change") + " sound. Undo brings them back.";
+    if (ui.ask == UiState::Ask::MissingSamples) // the stock app's words
+        return ui.ask_target == 1 ? std::string(ui.ask_name.data()) : "Resolving the issue will remove them from your project.";
+    if (ui.ask == UiState::Ask::NewProject)
+        return ui.ask_target == 1 ? "Changes are saved first." : ui.ask_target == 2 || ui.ask_target == 3 ? "Unsaved changes are lost." : "The open project closes.";
     return {};
 }
 

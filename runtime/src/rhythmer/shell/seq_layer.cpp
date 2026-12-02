@@ -44,7 +44,7 @@ void launch_one(Context& c, unsigned pattern) {
              (first ? " · SEQ " + std::to_string(c.project.scene % pattern_count + 1) + " kept" : ""));
 }
 
-// Shift + pad: that sequence on every used track (shell/sequences.h), its tempo with it.
+// Shift + pad (Seq + pad with Settings > SEQ > Seq + pad on Sequences): that sequence on every used track (shell/sequences.h), its tempo with it.
 void launch_column(Context& c, unsigned pattern) { c.launch_scene(pattern); }
 
 // Seq Record held with Seq: the next empty pattern, armed (recording at once while playing).
@@ -71,8 +71,27 @@ void step_edit(Context& c) {
 }
 } // namespace
 
+void seq_step_pattern(Context& c, int way) {
+    int from = int(c.track().pattern % pattern_count);
+    int to = std::clamp(from + (way > 0 ? 1 : -1), 0, int(pattern_count) - 1);
+    if (to == from) { c.notice(way > 0 ? "P" + std::to_string(pattern_count) + " is the last" : std::string("P1 is the first")); return; }
+    launch_one(c, unsigned(to));
+}
+
 void seq_press(Context& c, bool pressed) {
     auto& ui = c.ui;
+    if (stock_controls()) { // the stock app: a press, no hold layer; Shift: Step Edit, staying there
+        if (!pressed) return;
+        if (ui.shift) {
+            ui.shift_used = true;
+            if (ui.page != PageId::StepEdit) step_edit(c);
+            return;
+        }
+        ui.mute = ui.mute_latch = false; // Seq leaves mute mode
+        if (stock_levels()) c.track().levels = false; // and 16 Levels (the stock app's)
+        c.open(seq_home);
+        return;
+    }
     if (pressed) {
         if (ui.shift) { step_edit(c); return; }
         ui.seq_held = true; ui.seq_used = false; ui.seq_left = false;
@@ -119,8 +138,8 @@ bool seq_pad(Context& c, unsigned pad, bool down) {
         else ask(c, UiState::Ask::ClearPattern, int(pad));
         return true;
     }
-    if (ui.shift) { // the sequence: every track; with Seq held, Shift + pads after the first chain the sequences
-        ui.shift_used = true;
+    if (ui.shift) ui.shift_used = true;
+    if (pad_launches_sequence(ui)) { // the sequence: every track; with Seq held, pads after the first chain the sequences
         if (ui.seq_held && ui.chain_building && c.chain_lead == int(t)) { c.chain_sequence(pad, false); return true; }
         launch_column(c, pad);
         if (ui.seq_held) { c.chain_sequence(pad, true); ui.chain_building = true; }
@@ -150,14 +169,10 @@ bool seq_button(Context& c, SurfaceButton button) {
         c.open(editors[button == B::TopLeft ? 0 : button == B::TopMiddle ? 1 : 2]);
         return true;
     }
-    case B::Minus: case B::Plus: {
+    case B::Minus: case B::Plus:
         if (ui.shift) return false; // undo / redo, as printed
-        int from = int(c.track().pattern % pattern_count), way = button == B::Plus ? 1 : -1;
-        int to = std::clamp(from + way, 0, int(pattern_count) - 1);
-        if (to == from) { c.notice(way > 0 ? "P" + std::to_string(pattern_count) + " is the last" : std::string("P1 is the first")); return true; }
-        launch_one(c, unsigned(to));
+        seq_step_pattern(c, button == B::Plus ? 1 : -1);
         return true;
-    }
     case B::Stop: { // sequence links: the selected track off in the sequence in hand; again, back on its pattern
         if (ui.shift) return false; // as printed
         unsigned t = ui.track % track_count;

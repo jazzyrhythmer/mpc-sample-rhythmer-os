@@ -95,7 +95,8 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 // HERE: a page's jobs that no printed key says.
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
-    PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems, Generate, TrackName, TrackSetup,
+    PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
+    TrackName, TrackColour, SequenceColour, Flatten, Generate, TrackSetup,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -103,7 +104,7 @@ struct MenuItem {
     const char* key = ""; // its shortcut, shown under the name
     bool danger = false;
 };
-constexpr unsigned menu_here_max = 9;
+constexpr unsigned menu_here_max = 10;
 // The page's name on the MENU's header, "" for a page with nothing to list.
 inline const char* menu_page_name(PageId page) {
     switch (page) {
@@ -131,6 +132,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     case PageId::Scenes:
         add(J::SequenceCapture, "CAPTURE", "SHIFT + B2");
         add(J::SequenceName, "NAME", "PUSH");
+        add(J::SequenceColour, "COLOUR", "SHIFT + ENCODER"); // the colour sheet (shell/track_colours.h)
         if (follow_shown(ui)) add(J::SequenceFollowAll, "FOLLOW TO ALL", "SHIFT + B3");
         add(J::SequenceLaunch, "LAUNCH", "PAD");
         add(J::Generate, "GEN", "PUSH");
@@ -138,6 +140,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         break;
     case PageId::Patterns:
         add(J::SequenceLaunch, "LAUNCH SEQUENCE", "PUSH");
+        add(J::SequenceColour, "SEQUENCE COLOUR", "SHIFT + B1, K2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
@@ -158,6 +161,10 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
             add(J::Chords, "CHORDS", "16 LEVELS + B2");
             add(J::ChordFile, "CHORD FILE", "16 LEVELS + B2, B2");
         }
+        if (ui.page == PageId::PadFx && track.engine == EngineKind::Sampler) { // the kit pad in hand into a sample of its own (shell/flatten_jobs.cpp)
+            const auto& sound = track.pads[track.last_pad % sampler_pads];
+            if (sound.used() && !project.samples[sound.sample % sample_slots].instrument()) add(J::Flatten, "FLATTEN PAD", "SHIFT + B1");
+        }
         if (ui.page == PageId::Stage && track.engine == EngineKind::Sampler) { // a kit pad's sample into its stems (shell/stems_jobs.cpp)
             const auto& sound = track.pads[track.last_pad % sampler_pads];
             if (sound.used() && !project.samples[sound.sample % sample_slots].instrument()) add(J::Stems, "STEMS", "TRIM, SHIFT + B3");
@@ -166,6 +173,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         add(J::TrackCopy, "COPY TRACK", "PAD BANK + B3");
         add(J::TrackSetup, "TRACK SETUP", "MENU, HERE");
         if (track.used()) add(J::TrackName, "NAME TRACK", "MIXER, SHIFT + PUSH");
+        if (track.used()) add(J::TrackColour, "TRACK COLOUR", ""); // issue 69: only here (shell/track_colours.h)
         if (looper_shown(ui)) add(J::Looper, "LOOPER", "LOOP + 16 LEVELS");
         freeze();
         add(J::TrackClear, "CLEAR TRACK", "PAD BANK + ERASE + PAD", true);

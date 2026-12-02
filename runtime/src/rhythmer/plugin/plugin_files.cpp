@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/plugin/plugin_files.h"
 #include "rhythmer/model/card_folders.h"
+#include "rhythmer/shell/app_profile.h"
 #include <juce_core/juce_core.h>
 #include <algorithm>
 #include <cctype>
@@ -286,7 +287,7 @@ std::vector<PluginFile> list_plugins(const std::string& folder, bool zips) {
         auto name = entry.path().filename().string();
         if (name.empty() || name[0] == '.' || name == "System Volume Information") continue;
         bool dir = entry.is_directory(error);
-        if (dir && rhythmer_own_folder(entry.path())) continue; // Rhythmer/Cache, Rhythmer/Crashes
+        if (dir && rhythmer_own_folder(entry.path(), app_profile().card_folder)) continue; // Rhythmer/Cache, Rhythmer/Crashes
         if (!dir && is_zip(name)) { // one unzip_plugins() could not unzip: listed dimmed
             if (!zips) continue;
             PluginFile zip;

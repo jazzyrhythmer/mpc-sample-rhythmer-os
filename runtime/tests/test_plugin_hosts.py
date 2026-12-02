@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 """Rhythmer's plug-in hosts against fixture plug-ins, linked with the objects
 make built: the CLAP host (tests/clap_host.cpp), the VST2 host
 (tests/vst2_host.cpp) and JUCE's LV2 host as the rack uses it
@@ -18,7 +19,8 @@ OBJECTS = ["rhythmer/plugin/plugin_files.o", "juce_core.o", "juce_core_Compilati
            "juce_events.o", "juce_audio_basics.o", "juce_audio_processors_headless.o",
            "juce_audio_processors_headless_lv2_libs.o"]
 LV2_SDK = "build/deps/JUCE/modules/juce_audio_processors_headless/format_types/LV2_SDK"
-INCLUDES = ["src", "core/src", "base/src", "build/deps/JUCE/modules", "build/deps/clap/include", "sdk/rhythmer-screen"]
+INCLUDES = ["src", "core/src", "base/src", "build/deps/JUCE/modules", "build/deps/clap/include", "sdk/rhythmer-screen",
+            "sdk/sample-plugin-sdk/include", "sdk/sample-plugin-sdk/host/include"]
 DEFINES = ["-DJUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1", "-DJUCE_STANDALONE_APPLICATION=1", "-DJUCE_USE_CURL=0",
            "-DJUCE_WEB_BROWSER=0", "-DNDEBUG", "-DJUCE_PLUGINHOST_VST3=1", "-DJUCE_PLUGINHOST_LV2=1"]
 FLAGS = ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", *["-I" + str(ROOT / i) for i in INCLUDES],
@@ -78,13 +80,14 @@ class PluginHostTests(unittest.TestCase):
                             ["rhythmer/plugin/vst2_instance.o", "rhythmer/plugin/vst2_bridge_instance.o"], "vst2 ok")
 
     def test_screen_example(self):
-        """sdk/rhythmer-screen/example builds with both entry points, and Rhythmer draws its page as Edit shows it."""
-        example = ROOT / "sdk/rhythmer-screen/example"
+        """The plug-in SDK's Screen Example (its IDs, sample.screen/1 and sampleScreen) builds with both entry points, and
+        Rhythmer draws its page as Edit shows it."""
+        example = ROOT / "sdk/sample-plugin-sdk/examples/screen-example"
         rhythmer = ROOT / "build/rhythmer"
         with tempfile.TemporaryDirectory() as temp:
             library = Path(temp) / "screen-example.so"
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++17", "-O2", "-fPIC", "-shared", "-fvisibility=hidden",
-                            "-Wall", "-Wextra", "-Werror", "-I" + str(example.parent), "-I" + str(ROOT / "build/deps/clap/include"),
+                            "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT / "sdk/sample-plugin-sdk/include"), "-I" + str(ROOT / "build/deps/clap/include"),
                             str(example / "screen_example.cpp"), "-o", str(library)], check=True)
             symbols = subprocess.run(["nm", "-D", "--defined-only", str(library)], capture_output=True, text=True, check=True).stdout
             self.assertIn("clap_entry", symbols)

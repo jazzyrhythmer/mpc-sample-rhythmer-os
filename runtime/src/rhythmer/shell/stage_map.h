@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "rhythmer/engine/engine_info.h"
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/ui_state.h"
 #include <algorithm>
 
@@ -15,12 +16,20 @@ namespace rhythmer {
 
 struct StageAt { unsigned group = 0, sub = 0; };
 
+// An engine's Stage pages: the app's own where its profile gives them (shell/app_profile.h stage_groups), else
+// Rhythmer's (engine/engine_info.h).
+inline const StageGroups& stage_table(EngineKind engine) {
+    if (const auto own = app_profile().stage_groups)
+        if (const StageGroups* groups = own(engine)) return *groups;
+    return stage_groups(engine);
+}
+
 inline unsigned stage_count(const StageGroups& g, unsigned group) { return std::max<unsigned>(g.groups[group % 3].count, 1); }
 // Whether a button has pages at all (an empty table's has none: it does nothing).
 inline bool stage_has(const StageGroups& g, unsigned group) { return g.groups[group % 3].count > 0; }
 // Whether a button opens the Edit page instead of a Stage page (a MIDI track's B3 EDIT).
 inline bool stage_opens_edit(const Track& t, unsigned key) {
-    const auto& g = stage_groups(t.engine).groups[key % 3];
+    const auto& g = stage_table(t.engine).groups[key % 3];
     return g.count && g.pages[0].kind == StageKind::OpenEdit;
 }
 
@@ -57,13 +66,16 @@ inline unsigned stage_shown_at(const StageGroups& g, unsigned group, unsigned su
 
 // `instrument`: stage_skip() for the track (shell/features.h), or stage_instrument() alone.
 inline StageAt stage_at(const UiState& ui, const Track& t, StageSkip instrument) {
-    const auto& g = stage_groups(t.engine);
+    const auto& g = stage_table(t.engine);
     unsigned track = ui.track % track_count, group = ui.stage_group[track] % 3;
     if (!stage_has(g, group) || stage_opens_edit(t, group)) group = 0; // left on a button with no Stage pages under it
     unsigned sub = ui.stage_sub[track] % stage_count(g, group);
     if(stage_skips(g,group,sub,instrument)) {
         unsigned count=stage_count(g,group),seen=0;
-        do{sub=(sub+count-1)%count;}while(++seen<count && stage_skips(g,group,sub,instrument));
+        // An unavailable PANEL precedes PRESETS in the 0.11 Stage table.
+        // Advance to PRESETS when the track has no companion screen.
+        const unsigned advance = g.groups[group].pages[sub].kind == StageKind::PluginScreen ? 1 : count - 1;
+        do{sub=(sub+advance)%count;}while(++seen<count && stage_skips(g,group,sub,instrument));
         if(stage_skips(g,group,sub,instrument)){group=0;sub=0;}
     }
     return {group, sub};
@@ -72,7 +84,7 @@ inline StageAt stage_at(const UiState& ui, const Track& t, StageSkip instrument)
 // Where a kind of page sits on an engine's Stage (the first one of that kind); found false when it has none.
 struct StageFound { StageAt at; bool found = false; };
 inline StageFound stage_find(EngineKind engine, StageKind kind) {
-    const auto& g = stage_groups(engine);
+    const auto& g = stage_table(engine);
     for (unsigned group = 0; group < 3; ++group)
         for (unsigned sub = 0; sub < g.groups[group].count; ++sub)
             if (g.groups[group].pages[sub].kind == kind) return {{group, sub}, true};
@@ -80,7 +92,7 @@ inline StageFound stage_find(EngineKind engine, StageKind kind) {
 }
 
 inline const StagePage& stage_page_at(const Track& t, unsigned group, unsigned sub) {
-    const auto& g = stage_groups(t.engine);
+    const auto& g = stage_table(t.engine);
     return g.groups[group % 3].pages[sub % stage_count(g, group)];
 }
 
@@ -91,7 +103,7 @@ inline const StagePage& stage_page_now(const UiState& ui, const Track& t, StageS
 
 // B1-B3 (`key` 0-2) on Stage.
 inline void stage_press(UiState& ui, const Track& t, unsigned key, StageSkip instrument) {
-    const auto& g = stage_groups(t.engine);
+    const auto& g = stage_table(t.engine);
     unsigned track = ui.track % track_count;
     auto at = stage_at(ui, t, instrument);
     key %= 3;

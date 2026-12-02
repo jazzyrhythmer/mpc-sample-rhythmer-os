@@ -6,6 +6,7 @@
 // for a loss or a recording; Faint, Dim, Mid and Full for how much; a blink
 // for a wait, a flare for a sound, a pulse for the count.
 #include "rhythmer/shell/pad_lights.h"
+#include "rhythmer/shell/bindings.h"
 #include "rhythmer/shell/features.h"
 #include "rhythmer/engine/engine_host.h"
 #include "rhythmer/engine/pad_fx_info.h"
@@ -20,6 +21,7 @@
 #include "rhythmer/shell/mixer_channels.h"
 #include "rhythmer/shell/roll.h"
 #include "rhythmer/shell/sequences.h"
+#include "rhythmer/shell/track_colours.h"
 #include "rhythmer/shell/track_copy.h"
 #include "rhythmer/shell/shift_pad_jobs.h"
 #include "rhythmer/shell/stage_map.h"
@@ -382,7 +384,7 @@ Look mixer_look(const PadScene& s, unsigned pad, bool muting) {
 Look scenes_look(const PadScene& s, unsigned pad) {
     unsigned n = s.ui.pad_pattern(pad), with = 0, waiting = 0; // the bank in view's
     const unsigned hue = s.project.scenes[n].colour;
-    auto lit = [hue](float level) { return hue ? track(hue - 1, level) : white(level); };
+    auto lit = [hue](float level) { return hue ? colour_slot(hue - 1, level) : white(level); };
     const bool rolling = s.host.playing(), hand = n == s.project.scene % pattern_count;
     bool kept = false;
     for (unsigned t = 0; t < track_count; ++t) {
@@ -585,13 +587,15 @@ Look roll_look(const PadScene& s, const Heard& snd, const RollAt& at, const std:
     Look base = track(selected_index(s), at.here[unsigned(key) % 192] ? full : rows[unsigned(key) % 192] ? dim : faint);
     return playing(s, snd, base, pad);
 }
-Look time_correct_look(const PadScene& s, const std::array<bool, 192>& keys, unsigned pad) {
-    int key = pad_key(s.project, selected(s), pad);
-    if (key < 0) return {};
-    bool notes = keys[unsigned(key) % 192];
-    if (s.ui.tc_all) return notes ? track(selected_index(s), full) : Look {}; // every note moves
-    if (s.ui.tc_key(unsigned(key))) return track(selected_index(s), full);
-    return notes ? track(selected_index(s), dim) : Look {};
+// Time Correct with B2 GROOVE held (shell/time_correct.h): the patterns of the track and bank it shows, as its
+// screen: the groove's source Full, the pattern in hand White (no groove of its own), those with notes Dim (a
+// groove to take), empty ones dark.
+Look time_correct_look(const PadScene& s, unsigned pad) {
+    const unsigned t = selected_index(s), view = s.ui.tc_groove_track % track_count;
+    const unsigned n = (s.ui.tc_groove_bank % pattern_banks) * pattern_pads + pad % pattern_pads;
+    if (const uint16_t from = shown(s).feel.groove_from; from && from == groove_source(view, n)) return track(t, full);
+    if (view == t && n == selected(s).pattern % pattern_count) return white(mid);
+    return s.patterns.at[view][n].empty() ? Look {} : track(view, dim);
 }
 // Motion on a kit: the pads with recorded motion in this pattern.
 std::array<bool, 192> pads_moving(const PadScene& s) {
@@ -600,12 +604,18 @@ std::array<bool, 192> pads_moving(const PadScene& s) {
         if (is_pad_lane(m.param)) out[m.pad % 192] = true;
     return out;
 }
-Look motion_look(const PadScene& s, const Heard& snd, const std::array<bool, 192>& moving, unsigned pad) {
+// Motion on a kit (pick Q2 2, 2026-11-29): the pads holding motion Full in their colour, the rest Dim, the lane in
+// hand's pad white (`hand`: that lane, -1 none); a muted pad red as on every page.
+Look motion_look(const PadScene& s, const Heard& snd, const std::array<bool, 192>& moving, int hand, unsigned pad) {
     const auto& t = selected(s);
     if (t.engine != EngineKind::Sampler || levels_on(t)) return play_look(s, snd, pad);
     unsigned kit = kit_of(t, pad);
-    Look base = kit_base(s, pad);
-    if (base.hue == Hue::Track && kit != t.last_pad && moving[kit % 192]) base = kit_hue(s, kit, mid);
+    bool used = t.pads[kit].used();
+    Look base;
+    if (hand >= 0 && is_pad_lane(lane_param(hand)) && lane_pad(hand) == kit) base = white(full);
+    else if (used && muted_now(s, kit)) base = red(faint);
+    else if (moving[kit % 192]) base = kit_hue(s, kit, full);
+    else if (used) base = kit_hue(s, kit, dim);
     return counting(s, playing(s, snd, base, pad));
 }
 
@@ -831,7 +841,7 @@ Look sheet_look(const PadScene& s, unsigned pad) {
         if (ui.lesson) return pad == 15 ? (blink(s.now, flash_ms) ? white(full) : white(faint)) : Look {}; // a lesson: LEAVE only
         static const unsigned group_track[4] {0, 2, 4, 1}; // sound, sequence, mix, project: as the screen colours them
         if (!menu_tile_shown(ui, pad)) return {}; // a place Basic leaves out
-        return track(group_track[menu_places()[pad % 16].group % 4], pad == ui.menu_tile % 16u ? full : mid);
+        return colour_slot(group_track[menu_places()[pad % 16].group % 4], pad == ui.menu_tile % 16u ? full : mid);
     }
     bool about = false; // the pad the question is about
     switch (ui.ask) {
@@ -853,7 +863,8 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
     RollAt roll;
     if (ui.page == PageId::Roll) roll = roll_at(s);
     std::array<bool, 192> moving {};
-    if (ui.page == PageId::Motion) moving = pads_moving(s);
+    int hand = -1; // Motion: the lane in hand
+    if (ui.page == PageId::Motion) { moving = pads_moving(s); hand = motion_hand_lane(s.project, ui, shown(s)); }
     std::array<float, 16> slices {};
     if (ui.page == PageId::Chop) slices = slices_sounding(s);
     for (unsigned pad = 0; pad < 16; ++pad) {
@@ -862,8 +873,11 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             out[pad] = lesson_lights_pad(ui, pad) && blink(s.now, flash_ms) ? white(full) : Look {};
             continue;
         }
-        switch (pad_context(ui, t, s.facts, pad)) {
+        switch (pad_context(ui, t, s.facts, pad, !stock_controls())) { // the stock app: no Shift look, the page's pads
         case PadContext::Sheet: look = sheet_look(s, pad); break;
+        case PadContext::ColourPick: // TRACK COLOUR or a sequence's: the sixteen as the pads sit, the one it has bright
+            look = colour_slot(pad, int(pad) == colour_sheet_slot(s.project, ui) ? full : dim);
+            break;
         case PadContext::Tracks: look = tracks_look(s, pad); break;
         case PadContext::Name: look = name_look(s, pad); break;
         case PadContext::LoopHeld:
@@ -878,12 +892,15 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
                 unsigned kit = mute_pad_slot(s.project,ui,pad);
                 if (!mute_pad_used(s.project,ui,kit)) break;
                 look = muted_now(s, kit) ? red(dim) : flare(mute_pad_soloed(s.project,ui,kit) ? white(mid) : kit_hue(s, kit, mid), snd.level[pad]);
+                // Issue 40: a mute waiting for its step of Q (Mute quantize) blinks until it is heard
+                if ((s.host.pad_mutes_waiting(selected_index(s), kit / 64) >> (kit % 64) & 1) && !blink(s.now, blink_ms)) look = kit_hue(s, kit, faint);
                 break;
             }
             if (const auto& tr = s.project.tracks[pad]; tr.used()) {
                 float m = meter(s, pad);
                 look = tr.mix.mute ? red(dim) : tr.mix.solo ? white(between(mid, full, m))
                      : any_solo(s.project) ? track(pad, faint) : track(pad, between(mid, full, m));
+                if ((s.host.mutes_waiting() >> pad & 1) && !blink(s.now, blink_ms)) look = track(pad, faint); // issue 40, as a pad's
             }
             break;
         case PadContext::SamplePick: look = play_look(s, snd, pad); break; // the pad hit becomes the last pad
@@ -902,8 +919,7 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             case PageId::Scenes: look = scenes_look(s, pad); break; // roadmap P5
             case PageId::StepEdit: look = sounds_open(s.ui) ? sounds_look(s, pad) : s.ui.step_pads ? steps_look(s, pad) : step_edit_look(s, snd, pad); break; // the sounds, the bar's steps, or the keys
             case PageId::Roll: look = roll_look(s, snd, roll, keys, pad); break;
-            case PageId::TimeCorrect: look = time_correct_look(s, keys, pad); break;
-            case PageId::Motion: look = motion_look(s, snd, moving, pad); break;
+            case PageId::Motion: look = motion_look(s, snd, moving, hand, pad); break;
             case PageId::Chop: look = chop_look(s, slices, pad); break;
             case PageId::Record: look = record_look(s, pad); break;
             case PageId::Print: look = print_look(s, pad); break; // freeze plan F2c
@@ -911,6 +927,9 @@ void pad_looks(const PadScene& s, std::array<Look, 16>& out) {
             case PageId::KnobFx: look = knob_fx_look(s, pad); break;
             case PageId::Punch: look = punch_look(s, pad); break;
             case PageId::FlexBeat: look = flex_look(s, pad); break;
+            case PageId::TimeCorrect: // B2 GROOVE held: the patterns it shows; else the track's own pads, as below
+                if (ui.tc_groove_held) { look = time_correct_look(s, pad); break; }
+                [[fallthrough]];
             default: // the track's own pads (freeze plan F2d: dark on a deep-frozen track, they play nothing)
                 if (s.freeze && (*s.freeze)[selected_index(s) % track_count].state == FreezeState::Deep) break;
                 look = sends_lit(s) ? sends_look(s, snd, pad) : play_look(s, snd, pad);

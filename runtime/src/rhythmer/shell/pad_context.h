@@ -15,6 +15,7 @@ namespace rhythmer {
 
 enum class PadContext : uint8_t {
     Sheet,        // a question or the Exit sheet over the page: the pads do nothing
+    ColourPick,   // TRACK COLOUR (shell/track_colours.h): the sixteen colours, a pad picks one
     Tracks,       // Pad Bank held, or a track copy: a pad picks a track (shell/pad_bank.h)
     Name,         // the Name sheet: the pads type (shell/name_entry.h)
     LoopHeld,     // Loop held off the Looper: the loop grid (shell/looper_jobs.h)
@@ -41,22 +42,24 @@ struct PadFacts {
     bool key_pads = false;    // the page's pads play a synth's (or MIDI or plug-in track's) keys (Shell::key_pads)
 };
 
-inline PadContext pad_context(const UiState& ui, const Track& track, const PadFacts& facts, unsigned pad) {
+// `shift_jobs` false: Shift held leaves the pads as they are without it (the stock app's lights, shell/app_profile.h).
+inline PadContext pad_context(const UiState& ui, const Track& track, const PadFacts& facts, unsigned pad, bool shift_jobs = true) {
     using C = PadContext;
     if (facts.card) return C::Page;
     if (ui.exit_open || ui.ask != UiState::Ask::None || ui.menu) return C::Sheet; // the MENU too (shell/menu.h)
+    if (ui.colour_sheet) return C::ColourPick;
     if (tracks_on_pads(ui)) return C::Tracks;
     if (ui.name.open()) return C::Name;
     if (loop_grid_held(ui)) return C::LoopHeld; // Full's (shell/features.h)
     if (ui.copying == UiState::Copying::Patterns) return C::PatternCopy;
     if (ui.seq_held) return C::SeqLayer;
     if (facts.record_keys && !ui.shift) return C::RecordKeys; // Shift + pad jobs stay
-    if (ui.mute_mode()) return C::Mute;
+    if (ui.mute_mode() && !(ui.shift && shift_jobs && stock_controls())) return C::Mute; // the stock app: Shift + pad, the printed job
     if (ui.sample_held && track.engine == EngineKind::Sampler && !track.levels) return C::SamplePick;
     if (ui.shift && ui.page == PageId::Looper && pad % 16 >= 8 && pad % 16 < 12) return C::LoopNow;
-    if (ui.shift) return C::Shift;
+    if (ui.shift && shift_jobs) return C::Shift;
     if (ui.page == PageId::Patterns && !ui.sheet_open) return C::SeqLayer; // Patterns' pads are the track's patterns, as Seq held's
-    if (ui.page == PageId::Scenes) return C::Page;
+    if (ui.page == PageId::Scenes) return C::Page;       // Scenes' pads launch scenes; Erase + pad clears one
     if (ui.resample_pick) return C::ResamplePick;
     if (facts.kit_pads && ui.copying == UiState::Copying::Pads) return C::PadCopy;
     if (ui.copying == UiState::Copying::Keys && (facts.key_pads || ui.page == PageId::Roll || (ui.page == PageId::StepEdit && !ui.step_pads)))

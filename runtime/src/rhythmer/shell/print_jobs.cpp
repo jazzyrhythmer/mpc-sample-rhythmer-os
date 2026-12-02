@@ -119,6 +119,7 @@ void Context::print_tick() {
     audio_tick(); // freeze plan F3: audio tracks' regions and takes (shell/audio_jobs.cpp)
     if (!printer) return;
     autosample_tick();
+    flatten_tick(); // a kit pad's flatten made: its file read onto it (shell/flatten_jobs.cpp)
     // Freeze plan F2b: packs the audio thread is done with, freed on the print thread; prints ready to play, sent to
     // switch on the next bar; and the next track waiting for its prints, started once the print engine is free.
     FreezePack* done = nullptr;

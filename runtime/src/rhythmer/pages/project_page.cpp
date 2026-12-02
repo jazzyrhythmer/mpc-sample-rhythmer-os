@@ -8,6 +8,7 @@
 #include "rhythmer/pages/pages.h"
 #include "rhythmer/shell/key_pick.h"
 #include "rhythmer/shell/project_store.h"
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/ui/widgets.h"
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,10 @@ unsigned actions(bool open, std::array<Action, 9>& out, bool mpc = false, bool r
     return 8;
 }
 // Whether the open project can go back to its file (REVERT on its sheet).
+bool confirm_load_in_sheet(bool dirty, bool autosave, const std::string& path) {
+    return app_profile().stock_projects && dirty && saves_by_hand(autosave, path);
+}
+
 bool can_revert(bool dirty, const std::string& path) { return dirty && !path.empty(); }
 
 // The card itself: Rhythmer/Projects' grandparent.
@@ -229,12 +234,12 @@ void draw(Paint& p, const Snapshot& s) {
         CardSheet m;
         m.chip = open_one ? "OPEN" : "PROJECT"; m.title = e->name;
         if (open_one && s.dirty) { m.detail = "UNSAVED"; m.detail_colour = amber; }
-        else if (mpc) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; }
+        else if (mpc && !app_profile().stock_projects) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; } // an .xpj as itself: no copy
         for (unsigned k = 0; k < n; ++k) {
             bool start = v.start == e->path;
             switch (list[k]) {
             case Load: // Autosave Off (issue 18): the open project's changes are left behind, so it asks once more
-                m.items[k] = card_item(Icon::Folder, "LOAD", !s.ui.settings.autosave && s.dirty
+                m.items[k] = card_item(Icon::Folder, "LOAD", confirm_load_in_sheet(s.dirty, s.ui.settings.autosave, s.project_path)
                                        ? (s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "CHANGES LOST") : "");
                 break;
             case Revert: m.items[k] = card_item(Icon::Undo, "REVERT", s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "TO SAVED"); break;
@@ -271,7 +276,7 @@ void act(Context& c, Action action) {
     if (!e || e->kind != ProjectEntry::Kind::Project || !c.store) return;
     bool open = e->path == c.project_path;
     // Delete, REVERT and (Autosave Off, with changes) Load ask once more: the second press does it
-    bool twice = action == Delete || action == Revert || (action == Load && !c.ui.settings.autosave && c.dirty);
+    bool twice = action == Delete || action == Revert || (action == Load && confirm_load_in_sheet(c.dirty, c.ui.settings.autosave, c.project_path));
     if (!twice) c.ui.delete_armed = false;
     else if (!c.ui.delete_armed) { c.ui.delete_armed = true; return; }
     switch (action) {

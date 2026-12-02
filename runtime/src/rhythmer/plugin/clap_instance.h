@@ -37,7 +37,7 @@ struct clap_plugin_note_ports;
 struct clap_plugin_preset_load;
 struct clap_event_header;
 struct clap_output_events;
-struct rhythmer_screen;
+struct sample_screen;
 
 namespace rhythmer {
 
@@ -59,6 +59,8 @@ public:
     // The rack's thread, a few times a second: what the plug-in asked of the main thread (request_callback, a
     // parameter rescan, a new latency) done now.
     void idle();
+    // Any thread: whether it called request_restart() since the last ask (cleared by asking).
+    bool takeRestart();
     // Any thread: whether its next block should run although the rack let it sleep (plugin/idle_gate.h). It asked to
     // be run (request_process, or its parameters' request_flush), or a value set here waits for it (a pot turned).
     // The next processBlock() takes both.
@@ -106,8 +108,8 @@ public:
     bool remotePagesChanged() const;
     // Its own screen (plugin/screen_source.h), when it offers one: the calls wait for no other main-thread call.
     bool hasScreen() const override { return screen != nullptr; }
-    bool screenDraw (const rhythmer_screen_frame& frame, bool& changed) override;
-    bool screenInput (const rhythmer_screen_input& input, bool& used) override;
+    bool screenDraw (const sample_screen_frame& frame, bool& changed) override;
+    bool screenInput (const sample_screen_input& input, bool& used) override;
     bool screenControls (std::array<int, 3>& indices) override;
     bool takeRedraw() override;
     uint32_t screenKeys() const override;
@@ -146,7 +148,7 @@ private:
     const clap_plugin_latency* latency = nullptr;
     const clap_plugin_tail* tail = nullptr;
     const clap_plugin_preset_load* presetLoad = nullptr;
-    const rhythmer_screen* screen = nullptr;
+    const sample_screen* screen = nullptr;
     std::vector<Preset> presets;    // under `mainLock`
     int currentPreset = -1;         // under `mainLock`
     juce::File file;

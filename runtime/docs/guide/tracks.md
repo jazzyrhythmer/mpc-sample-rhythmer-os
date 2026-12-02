@@ -29,6 +29,25 @@ it is held, on any page.
 
 ![Moving a track](../images/screens/movetrack.png)
 
+## Track colour
+
+Each track has a colour: track 1 coral, track 2 amber and so on. You can
+give a track another colour, for example a watery blue for a pad sound.
+
+1. Select the track.
+2. On the mixer, hold the encoder to open the Menu. Push **TRACK COLOUR**.
+3. The pads light in the 16 colours. Press a pad, or turn the encoder, to
+   pick a colour. The track shows it at once: on the screen, on the pads
+   and on the fader light.
+4. Press **B3** (**DONE**) or push the encoder to keep it. **B1** (**BACK**)
+   keeps the colour the track had. **B2** (**DEFAULT**) gives the track the
+   colour of its place again.
+
+A track keeps its colour when you move or copy it, and when you clear it.
+Its patterns, Song clips and kit pads set to the track's colour take it too.
+Undo puts the colour back. The project keeps it; older Rhythmer versions open
+the project with each track in the colour of its place.
+
 ## Track speed
 
 A track can play its patterns slower or faster: ×½, ×¾, ×1, ×1½ or ×2. Set
@@ -45,9 +64,9 @@ Choosing another track while a track-owned preset/load/editor is open follows th
 
 A new project has no tracks: it opens on track 1 with the track types.
 
-Select an empty track with **PAD BANK** + pad, or press **SAMPLE** on an
-empty track. Stage shows the track types as on the MPC: **Drum**,
-**Keygroup**, **Plugin**, **MIDI** and **Audio**. Turn the encoder to move along the
+Select an empty track with **PAD BANK** + pad (on the mixer, then push the
+encoder), or press **SAMPLE** on an empty track. Stage shows the track types
+as on the MPC: **Drum**, **Keygroup**, **Plugin**, **MIDI** and **Audio**. Turn the encoder to move along the
 cards and push it to pick the card in the middle. Making a track is one undo
 step.
 

@@ -4,9 +4,11 @@
 // 5 ms; the runtime sends only what changed). Colours come from the track
 // palette; button light values from surface/leds.h.
 #include "rhythmer/engine/engine_host.h"
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/step_sounds.h"
 #include "rhythmer/shell/history_jobs.h"
 #include "rhythmer/shell/lesson_jobs.h"
+#include "rhythmer/shell/track_colours.h"
 #include "rhythmer/shell/features.h"
 #include "rhythmer/engine/dsp.h"
 #include "rhythmer/engine/engine_info.h"
@@ -16,6 +18,7 @@
 #include "rhythmer/model/scales.h"
 #include "rhythmer/model/slice_hits.h"
 #include "rhythmer/shell/autosave.h"
+#include "rhythmer/shell/card_paths.h"
 #include "rhythmer/shell/sampler_map.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/bindings.h"
@@ -79,8 +82,11 @@ void Shell::autosave_tick(uint32_t now) {
     f.loading = ui.loading || context_.samples_to_load < sample_slots;
     f.editing = (ui.page == PageId::Chop && ui.chop_take_at) || ui.page == PageId::Record || context_.import_unsaved || ui.project_save_picker || ui.lesson; // a lesson's project is never saved; Chop saves between takes
     f.failed = autosave_failed_ || context_.last_save_failed;
+    const bool stock = app_profile().stock_projects; // the MPC's own projects: only SAVE writes them; the background save
+    if (stock) f.dirty = f.dirty && temp_for_ != last_input_; // goes to the stock app's temp project, once after each input
     f.now = now; f.last_input = last_input_; f.last_try = autosave_try_;
     if (!autosave_due(f)) return;
+    if (stock) { context_.autosave_temp(); temp_for_ = last_input_; autosave_try_ = now; return; }
     autosave_failed_ = !context_.autosave();
     autosave_try_ = now;
 }
@@ -183,6 +189,10 @@ bool Shell::light_show_pass(SurfaceLights& lights, uint32_t now) {
 
 void Shell::lights(SurfaceLights& lights, uint32_t now) {
     std::lock_guard<std::mutex> guard(lock); // the screen thread may be copying the state
+    struct OwnLights { // an app's own lights over Rhythmer's, however this ends (shell/app_profile.h lights)
+        Context& context; SurfaceLights& lights; uint32_t now;
+        ~OwnLights() { if (const auto own = app_profile().lights) own(context, lights, now); }
+    } own_lights {context_, lights, now};
     { // SD card access: the service thread's view of the card. Lent from anywhere (the remote too): the page
       // opens and owns the controls; back: Project again, its lists read anew.
         CardView view;
@@ -255,14 +265,20 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             PluginStates plugin_states;
             PrintTable prints;
             std::string project_read_error=loaded->error;
-            if(project_read_error.empty())project_read_error=load_project(loaded->bytes,*project,*bank,&version,&plugin_states,&prints);
-            if (project_read_error.empty()) {
+            if (loaded->missing.empty() && project_read_error.empty()) project_read_error=load_project(loaded->bytes,*project,*bank,&version,&plugin_states,&prints);
+            if (!loaded->missing.empty()) { // an MPC project's samples not found: asked first, as the stock app asks
+                ask(context_, UiState::Ask::MissingSamples, int(loaded->missing.size()));
+                std::snprintf(context_.ui.ask_name.data(), context_.ui.ask_name.size(), "%s", loaded->missing.front().c_str());
+            } else if (project_read_error.empty()) {
                 for (auto& t : project->tracks) upgrade_params(t.engine, version, t.params); // older files: pad expression at its defaults
+                samples_on_card_now(*project, loaded->card); // saved on another card: its files at the same place on this one
                 if (!context_.kit_from.empty() && context_.kit_from == loaded->path) // Load Kit: only its kit, onto the selected track
                     context_.load_kit(*project, std::filesystem::path(loaded->path).stem().string());
                 else if (loaded->imported) { // not saved yet: the .xpj stays as it is (its takes wait beside the projects)
                     store_->dismiss_recovery();
                     context_.switch_to(*project, *bank, {});
+                    context_.temp_serial = 0;
+                    context_.stock_empty = nullptr;
                     context_.audio_staging_from = loaded->audio_from;
                     context_.dirty = true;
                     context_.import_unsaved = true; // opening one writes nothing: no background save until it has a file
@@ -271,6 +287,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 else {
                     if (!loaded->recovery) store_->dismiss_recovery();
                     context_.switch_to(*project, *bank, loaded->recovery&&!loaded->media.empty()?loaded->media:loaded->path, &plugin_states, &prints);
+                    context_.temp_serial = loaded->serial;
+                    context_.stock_empty = loaded->empty_pads;
                     read_jams(loaded->bytes, context_.jams); context_.publish_jams();
                     if (loaded->recovery) {
                         context_.recovered_project = true; context_.recovery_origin = loaded->origin;
@@ -278,7 +296,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                     }
                 }
             } else context_.notice(loaded->note.empty()?project_read_error:loaded->note);
-            if (context_.kit_from == loaded->path) context_.kit_from.clear();
+            if (context_.kit_from == loaded->path && loaded->missing.empty()) context_.kit_from.clear();
         }
         if (auto note = store_->take_note()) context_.notice(*note); // an MPC 3 export's outcome
         if (leave_after_save >= 0 && int(store_->saves()) >= leave_after_save && !context_.save_pending && !(library_ && library_->loops_busy())) { // loop files too
@@ -382,11 +400,20 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         holds_sent = std::move(holds);
     }
     if(enc.down && (enc.track!=ui_.track || enc.page!=uint8_t(ui_.page))) enc.down=false;
-    if (encoder_tick(enc, now)) menu_open(context_); // the encoder held: the MENU (shell/menu.h)
-    if (history_tick(history_hold, now)) history_open(context_); // Shift + Minus held: the undo list (shell/history_list.h)
+    if (!stock_controls() && encoder_tick(enc, now)) menu_open(context_); // the encoder held: the MENU (shell/menu.h)
+    if (!stock_controls() && history_tick(history_hold, now)) history_open(context_); // Shift + Minus held: the undo list (shell/history_list.h)
     mixer_view_tick(mixer_view, ui_, now); // the mixer's Plus / Minus held: the card or the strips (shell/mixer_channels.h)
     lesson_tick(context_, now); // a lesson: its kit loaded, or its last step done (shell/lesson_jobs.h)
     if (ui_.levels_sheet && ui_.track != ui_.levels_sheet_track) ui_.levels_sheet = 0; // 16 Levels' FILE or SET (shell/levels_keys.h): another track selected closes it
+    if (ui_.colour_sheet && !ui_.colour_seq && ui_.track != ui_.colour_track) track_colour_button(context_, SurfaceButton::TopRight); // TRACK COLOUR: kept as it is
+    show_track_colours(*project_); // issue 69: the colour each track shows, for the pads and the screen
+    ui_.tempo_locked = ui_.settings.midi.sync_in == MidiSync::Clock && midi_io.tempo_in(); // MIDI clock in leads the tempo
+    if (ui_.page == PageId::Song) { // issue 60: K2's list, the selected track's patterns that hold notes
+        ui_.song_used = {};
+        const unsigned t = ui_.track % track_count;
+        for (unsigned n = 0; n < pattern_count; ++n)
+            if (!context_.patterns.at[t][n].empty()) ui_.song_used[n / 64] |= uint64_t(1) << (n % 64);
+    }
     // Tap Tempo held half a second with nothing turned: the Tempo page; held on it, back to the page under it.
     switch (tap_tick(tap, now, ui_.page == PageId::Tempo)) {
     case TapDo::Open: context_.open(PageId::Tempo); break;
@@ -499,7 +526,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             fader_bits.store(uint32_t(fader_target(t)) | uint32_t(t.fader_on) << 4 | uint32_t(job.source) << 5 | uint32_t(ui_.fader.engaged) << 7
                              | uint32_t(ui_.settings.knob_takeover) << 8 | uint32_t(ui_.settings.knob_fx_takeover) << 10
                              | uint32_t(ui_.settings.fader_takeover) << 12 | uint32_t(job.learned) << 14 | uint32_t(t.fader_pin) << 15 // fader C
-                             | uint32_t(light & 0x7f) << 16 | uint32_t(t.wheel & 0x7f) << 24,
+                             | uint32_t(light & 0x7f) << 16 | uint32_t(job.locked) << 23 | uint32_t(t.wheel & 0x7f) << 24,
                              std::memory_order_relaxed);
             fader_value.store(uint32_t(uint16_t(int16_t(job.binding.value))) | uint32_t(job.binding.kind) << 16, std::memory_order_relaxed);
             fader_at.store(ui_.fader.position, std::memory_order_relaxed);
@@ -508,7 +535,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             const auto& m = ui_.settings.midi;
             midi_bits.store(uint32_t(m.port) | uint32_t(m.in_channel) << 1 | uint32_t(m.out_channel) << 6 | uint32_t(m.pad_in) << 11
                             | uint32_t(m.pad_out) << 12 | uint32_t(m.sync_in) << 14 | uint32_t(m.sync_out) << 16 | uint32_t(m.thru) << 18
-                            | uint32_t(m.program_change) << 19 | uint32_t(m.cv_out) << 20 | uint32_t(m.cv_ppqn() & 255) << 21,
+                            | uint32_t(m.program_change & 3) << 19 | uint32_t(m.cv_out) << 21 | uint32_t(m.cv_ppqn() & 255) << 22,
                             std::memory_order_relaxed);
             track_channel.store(t.midi_channel, std::memory_order_relaxed);
             midi_row.store(ui_.midi_cursor, std::memory_order_relaxed);
@@ -579,12 +606,13 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                    && (ui.page == PageId::Compressor || ui.page == PageId::FlexBeat || ui.page == PageId::KnobFx);
         lights.fader(level <= 0 ? Rgb {} : master ? led_colour::white(level) : pad_light::track(ui.track, level).rgb);
     }
-    // Bank lights A-H: with Seq held or on Patterns, the bank of patterns in view; else the sampler track's bank in view, or the Drums
+    // Bank lights A-H: Time Correct's B2 GROOVE held, the bank of patterns it shows; with Seq held or on Patterns, the bank of patterns in view; else the sampler track's bank in view, or the Drums
     // pads' (A-D), or the Prog pads' (A-C); on Chop, the slices on the pads (A 1-16, B 17-32 ...): while Manual's take
     // plays, the bank of the red pad's slice (model/slice_banks.h).
     const unsigned chop_view = chop_bank_slice(project, ui, now); // shell/zoom_view.h
     for (unsigned bank = 0; bank < surface_bank_lights; ++bank)
-        lights.bank(bank, ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes ? bank == ui.pattern_bank % pattern_banks
+        lights.bank(bank, ui.page == PageId::TimeCorrect && ui.tc_groove_held && !ui.seq_held ? bank == ui.tc_groove_bank % pattern_banks // B2 GROOVE held
+                                      : ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes ? bank == ui.pattern_bank % pattern_banks
                                       : ui.page == PageId::Chop ? bank == slice_bank(chop_view)
                                       : (track.engine == EngineKind::Sampler && bank == track.bank % sampler_banks) || (drum_pads(track) && bank == drum_bank(track))
                                         || (prog_pads(track) && bank == prog_bank(track)));
