@@ -38,7 +38,7 @@ void motion_lane_nudge(Context& c, int way) {
     const int at = std::clamp(int(motion_hand_at(ui, lanes)) + way, 0, int(lanes.size()) - 1);
     motion_take(ui, lanes, unsigned(at));
     const auto knob = int8_t(at % 3);
-    ui.last_pot = knob; ui.last_pot_shift = false; // as if its knob had turned: its card lit a moment
+    ui.last_pot = knob; ui.last_pot_shift = false; ui.last_pot_page = ui.page; // as if its knob had turned: its card lit a moment
     ui.turning = knob; ui.turned_at = c.now;
 }
 

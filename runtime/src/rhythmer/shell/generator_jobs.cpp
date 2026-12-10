@@ -42,7 +42,7 @@ void Context::vary(Variation v) {
         if (patterns.at[ui.track][(t.pattern + k) % pattern_count].empty()) into = int((t.pattern + k) % pattern_count);
     if (into < 0) { notice("No empty pattern for a variation"); return; }
     VaryPlace place;
-    place.kit = kit; place.bar = project.bar_ticks(); place.beat = project.beat_ticks(); place.root = project.root;
+    place.kit = kit; place.bar = project.bar_ticks(unsigned(into)); place.beat = project.beat_ticks(unsigned(into)); place.root = project.root;
     place.degree_count = scale_degrees(project.scale, place.degrees);
     Pattern made = vary_pattern(pattern(), v, ui.vary_amount / 100.0, uint64_t(now) * 2654435761ull + unsigned(v), place);
     std::string what = std::string(variation_name(v)) + " into P" + std::to_string(into + 1);
@@ -50,7 +50,7 @@ void Context::vary(Variation v) {
         patterns.at[ui.track][unsigned(into)] = made;
         sync_pattern(ui.track, unsigned(into));
     });
-    pick(ui.track, unsigned(into)); // it plays from the next bar (stopped: at once), kept in the sequence in hand
+    pick(ui.track, unsigned(into), LaunchAt::NextBar); // it plays from the next bar (stopped: at once), kept in the sequence in hand
     notice(what);
 }
 

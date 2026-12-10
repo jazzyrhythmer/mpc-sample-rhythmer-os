@@ -305,6 +305,7 @@ void Context::keep_chop() {
 // cannot be written (not a WAV, read-only) keeps its chop while the project is open.
 void Context::write_chops() {
     std::vector<std::pair<std::string, SampleChop>> due;
+    chops_due.clear();
     for (unsigned n = 0; n < sample_slots; ++n) {
         const auto& c = project.chops[n];
         const auto& ref = project.samples[n];
@@ -313,6 +314,7 @@ void Context::write_chops() {
         if (file.empty()) continue; // kept here until it has a file of its own to go into
         project.chops.edit(n).unwritten = false;
         due.emplace_back(file, c);
+        chops_due.emplace_back(n, c);
     }
     if (due.empty()) return;
     std::thread([due = std::move(due)] { for (const auto& [path, chop] : due) write_mpc_slices(path, chop); }).detach();

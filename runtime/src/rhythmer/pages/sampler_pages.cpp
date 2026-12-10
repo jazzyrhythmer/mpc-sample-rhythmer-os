@@ -23,6 +23,7 @@
 //   Random, Shift + K2 / K3 the layer's tune and level; Shift + B1 LOAD onto
 //   it from Samples, Shift + B2 CLEAR it.
 #include "rhythmer/pages/sampler_common.h"
+#include "rhythmer/shell/app_profile.h"
 
 namespace rhythmer {
 namespace {
@@ -36,6 +37,11 @@ void filter_draw(Paint& p, const Snapshot& s) { kit_page(p, s, StageKind::KitFil
 void follow_draw(Paint& p, const Snapshot& s) { kit_page(p, s, StageKind::Follow, -1); }
 void cloud_draw(Paint& p, const Snapshot& s) { kit_page(p, s, StageKind::Cloud, row(s)); }
 void layers_draw(Paint& p, const Snapshot& s) { kit_page(p, s, StageKind::Layers, -1); }
+// TUNE: Shift + B1 TUNE, the pad's Fine so the note a hit plays is in tune (Rhythmer's pages; the stock app's has none).
+void tune_soft(Context& c, int key) {
+    if (c.ui.shift && !stock_sample_mode()) { if (key == 0) c.tune_pad(); return; }
+    sampler_soft(c, key);
+}
 // LAYERS (roadmap P3): Shift + B1 LOAD onto the layer in hand, Shift + B2 CLEAR it; the B keys else as the group's.
 void layers_soft(Context& c, int key) {
     if (c.ui.shift && key == 0) { c.layer_load(); return; }
@@ -44,7 +50,7 @@ void layers_soft(Context& c, int key) {
 }
 } // namespace
 
-const PageSpec pad_edit_page {tune_draw, play_pad, sampler_wheel, sampler_push, sampler_soft, sampler_bank};
+const PageSpec pad_edit_page {tune_draw, play_pad, sampler_wheel, sampler_push, tune_soft, sampler_bank};
 const PageSpec play_edit_page {play_draw, play_pad, sampler_rows_wheel, sampler_push, sampler_soft, sampler_bank};
 const PageSpec envelope_page {envelope_draw, play_pad, sampler_rows_wheel, sampler_push, sampler_soft, sampler_bank};
 const PageSpec filter_page {filter_draw, play_pad, sampler_wheel, sampler_push, sampler_soft, sampler_bank};

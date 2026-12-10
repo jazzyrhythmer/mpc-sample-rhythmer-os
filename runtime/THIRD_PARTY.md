@@ -149,3 +149,9 @@ The native sampler, sequencer and effects originate in Melodee by Kerem Kiliç (
 - KrautDrums: filliformes/krautdrums-move, MIT; all 16 original voices form one sixteen-pad kit. External rhythm launcher notes are not exposed as sounds.
 
 Exact revisions, complete grants and adaptation sources accompany the ports. No trademark endorsement by the original authors or hardware manufacturers is implied.
+
+
+### Additional instruments in the Melodee 0.13.2 integration
+
+- Chordism and HUSH ONE by Charles Vestal, MIT. The original instrument source and factory patches are pinned in the corresponding source archive.
+- SIMIAN by Punk Labs LLC, adapted to Schwung by Josh Gaines / legsmechanical, GPL-3.0-or-later. The cymbal sample by Kevin Hall is CC0. The Rhythmer Kit bank uses the original Basic program with the original sixteen triggers. See the SIMIAN source archive for the notices and license text.

@@ -90,4 +90,21 @@ int main() {
     assert(fresh.update(send, 64) == 3 && wire.size() == 3);
     assert(wire[0] == std::vector<uint8_t>({0xb0, 82, 0}) && wire[1] == std::vector<uint8_t>({0xb0, 84, 0}) &&
            wire[2] == bytes(surface_rgb_packet(4, {})));
+
+    // SYNC OUT: channel-16 CC 0 and CC 1 together, 127 running and 0 stopped, never one without the other; release
+    // stops it only when the application ran it.
+    SurfaceLights sync;
+    wire.clear();
+    sync.sync_out(true);
+    assert(sync.update(send, 1) == 0 && wire.empty());
+    assert(sync.update(send, 64) == 2);
+    assert(wire[0] == std::vector<uint8_t>({0xbf, 0, 127}) && wire[1] == std::vector<uint8_t>({0xbf, 1, 127}));
+    assert(sync.update(send, 64) == 0);
+    wire.clear();
+    sync.release();
+    assert(sync.update(send, 64) == 2);
+    assert(wire[0] == std::vector<uint8_t>({0xbf, 0, 0}) && wire[1] == std::vector<uint8_t>({0xbf, 1, 0}));
+    SurfaceLights quiet;
+    quiet.release();
+    assert(quiet.update(send, 64) == 0);
 }

@@ -144,8 +144,9 @@ struct Snapshot {
     unsigned mirror_width = 0, mirror_height = 0;
     bool mirror_fallback = false;
     bool mirror_held = false;    // a change asked for waits: a computer shows the camera
+    uint16_t mirror_port = 0; // actual network stream port
     bool mirror_network = false; // the stream at rhythmer.local/mirror (web/web_app.h) instead of a webcam
-    // About (round 2, about C): how the machine is doing, filled by the app (rhythmer_app.cpp).
+    // System (round 2, about C): how the machine is doing, filled by the app (rhythmer_app.cpp).
     struct Machine {
         std::array<uint8_t, 8> core_load {}; // each core busy, percent, over the last half second
         uint8_t cores = 0;                   // 0: not read yet
@@ -157,6 +158,12 @@ struct Snapshot {
         float plugins_load = 0;              // their share of the audio time
         std::array<float, track_count> track_load {}; // each track's share of a block (roadmap P2), as render_load
         unsigned pdc_frames = 0;             // roadmap P4: what plug-in delay compensation holds everything back by
+        unsigned usb_devices = 0;            // number of connected USB devices
+        std::string usb_device;              // the first one's name (its product string, or vendor:product)
+        std::vector<std::string> usb_cards;  // the USB DEVICE page: the USB audio devices' names
+        unsigned usb_card_rate = 0;          // the one in use: its stream's rate (0 not streaming)
+        bool usb_card_in = false, usb_card_out = false; // it records, it plays
+        float usb_in_peak = 0, usb_out_peak = 0; // since the last frame: what it sent (after IN GAIN), what it was sent
     } machine;
     std::array<float, modulator_count> mod_values {}; // roadmap P4: each modulator's value now (EngineHost::modulator_value)
     // Freeze plan F2c: each track's freeze (FRZN) and prints kept (PRNT records), the print engine's job as far as it

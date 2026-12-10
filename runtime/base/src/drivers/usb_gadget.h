@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -129,3 +130,6 @@ MirrorLink gadget_add_mirror(const MirrorFormat& format, std::string& error, con
 bool gadget_mirror_linked(const std::string& root = gadget_root);
 // Unlinks the function (the gadget rebinds) and removes it.
 bool gadget_remove_mirror(std::string& error, const std::string& root = gadget_root);
+
+// Serializes USB role changes with gadget relinks for audio, storage and UVC.
+std::recursive_mutex& usb_gadget_relink_mutex();

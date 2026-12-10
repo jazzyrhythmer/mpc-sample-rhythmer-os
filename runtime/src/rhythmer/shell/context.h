@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "rhythmer/shell/project_samples.h"
 #include "rhythmer/engine/command.h"
 #include "rhythmer/model/sound_file.h"
 #include "rhythmer/engine/effect_info.h"
@@ -22,6 +23,7 @@
 #include "rhythmer/shell/undo_scope.h"
 #include "rhythmer/shell/ui_state.h"
 #include "rhythmer/shell/usage_log.h"
+#include "rhythmer/shell/usb_host.h"
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -66,7 +68,11 @@ public:
     unsigned seen_song_bar = ~0u;
     int recording_punch = -1;                          // the punch being written, -1 none
     SongPunch punch_take {};
-    void record_launch(unsigned track, unsigned pattern);
+    void record_launch(unsigned track, unsigned pattern, LaunchAt at);
+    void place_launch(unsigned track, unsigned pattern, unsigned bar);
+    // A launch waiting for the bar it takes over on (Launch: Pattern end), its clip written then; 0 none.
+    std::array<uint16_t, track_count> record_wait_bar {};
+    std::array<uint8_t, track_count> record_wait_pattern {};
     void finish_launches(uint16_t tracks = 0xffff);
     void begin_punch(unsigned kind, uint8_t target, uint8_t depth);
     void end_punch();
@@ -124,7 +130,7 @@ public:
     // Punch: a pad of the Punch page (hold to punch), Push with it held to
     // lock it on (Push again unlocks).
     // Pad FX (parity phase 7b, shell/pad_fx.cpp): four at once, B1 latch, pressure as depth.
-    void punch_pad(unsigned pad, bool down);
+    void punch_pad(unsigned pad, bool down, uint8_t velocity = 0); // velocity: stock_pad_fx()'s depth (0: full)
     void latch_punch();                                     // B1 (or Push): the punch last pressed latched, or let go
     void punch_release(bool latched_too = false);           // let go of every punch a pad holds (and the latched ones)
     bool punch_pressure(unsigned pad, uint8_t value);       // a held punch's depth from its pad's pressure
@@ -132,6 +138,7 @@ public:
     void step_punch_bank(int way);                          // Rhythmer 1, Rhythmer 2, MPC
     void toggle_punch_quantize();                           // Shift + B3: punches on the snap grid while playing, or at once
     void set_pad_fx_param(unsigned mpc, unsigned param, int value); // an MPC Pad FX's K1-K3
+    void send_stock_pad_fx(unsigned mpc, unsigned n); // the stock app's value to the engine (stock_pad_fx())
     void sync_live();                                       // the newest four engaged punches into the live slots
     // pad-fx C (round 2): the punches heard as spans (ui.spans), each from where it starts (its grid line, quantized) to where it
     // let go, its depth the deepest its pad's pressure gave; B3 KEEP lays the last pass's into the selected
@@ -145,6 +152,7 @@ public:
     void flex_pad(unsigned pad);                            // Flex Beat: pad 1 Empty, 2-16 its effects
     void set_flex(unsigned what, int value);                // as Command::FlexBeat's index: 1 mode, 2 mix, 3 quantize
     void change_setting(unsigned row, int way);             // one step along a Settings row, kept on the card
+    void apply_usb_port();                                  // the USB HOST row changed: ask the service thread to switch (shell/usb_host.h)
     void set_look(unsigned row, unsigned value);            // Settings' Palette or Font row to one value, kept on the card
     void set_setting(unsigned row, unsigned value);         // K1 on a Settings row: its value as a list (a row that reopens the audio
                                                             // device or the camera waits for the knob to rest, record_tick)
@@ -183,6 +191,7 @@ public:
     bool jam_running = false;
     uint32_t jam_bar_seen = 0;
     int jam_scene = -1;      // a sequence launched: the bar it takes over on gets its marker
+    uint32_t jam_scene_bar = 0; // that bar (Launch: Pattern end, maybe bars on)
     bool jam_auditioning = false; // B2 on JAMS: the engine plays the jam as its song until it stops
     bool jam_audition_heard = false; // and the engine has started it
     void jam_tick();
@@ -205,9 +214,11 @@ public:
     void toggle_loop();       // Loop
     void toggle_note_on();    // Shift + Chop: Note On (Gate) or One shot
     void toggle_loop_lock();  // Shift + B1 on Trim: the loop point back on the start, or free
+    void tune_pad();          // Shift + B1 on Tune: the pad's Fine so the note a hit plays is in tune (shell/pad_tuner.h)
     void normalize();         // Shift + B2 on Trim: the region's loudest point to 0 dB, one undo
     void keep_chop();         // Chop's slices as its sample's chop, written into the WAV when changed: before its region changes or a save
     void write_chops();       // every chop changed since, into its sample's WAV file (shell/mpc_wav_slices.h), off this thread
+    std::vector<std::pair<unsigned, SampleChop>> chops_due; // the slots and chops write_chops() last sent (issue 90: into the project's copies too)
     std::string chop_file(const std::string& path) const; // the file a sample's chop goes into ("": none yet)
     unsigned free_unused_samples(); // roadmap P3, as the project is saved: slots nothing uses any more freed; how many
     bool restore_chop();      // the sample's chop (its WAV's slices, or changed here), whatever the pad's region; false: none
@@ -338,13 +349,24 @@ public:
         commit_edit(std::move(edit));
     }
     // Patterns (their cards: length, Q, swing; Shift: any bars, time signature, click)
-    void launch(unsigned track, unsigned pattern);           // starts on the next bar while playing (a chain ends: one tapped)
+    void launch(unsigned track, unsigned pattern, LaunchAt at); // starts on its bar while playing (a chain ends: one tapped)
+    // Launch (Settings, shell/launch_at.cpp): while playing, a pattern or sequence launched by hand takes over as the
+    // one playing ends (Pattern end, the stock app's) or on the next bar. hand_launch(): which, for one track's
+    // pattern or a sequence. launch_tick(): the tick a launch sent now takes over on, as the audio thread works it out
+    // (EngineHost::launch_tick()) from where the tracks are (stopped, now); song_launch_bar(): the bar Seq Record
+    // writes it on while the song plays; launch_wait(): for a notice (", next bar", ", in 3 bars"; stopped, none).
+    LaunchAt hand_launch(bool sequence) const;
+    uint32_t launch_tick(LaunchAt at, unsigned track) const;
+    unsigned song_launch_bar(LaunchAt at, unsigned track) const;
+    std::string launch_wait(LaunchAt at, unsigned track) const;
     // Sequence links (model/scene_links.h, shell/scene_jobs.cpp): a pattern picked by hand, launched and kept in the
-    // sequence in hand (not while the song plays); true when that sequence kept nothing before. pick_off(): the track
-    // off (on the next bar while playing), kept so; track_off(): off without keeping (a sequence launch).
+    // sequence in hand (not while the song plays); true when that sequence kept nothing before. Without `at`, as
+    // Launch says; an edit's pick (an undo, a new take, a capture) is NextBar. pick_off(): the track off by hand (on
+    // its bar while playing), kept so; track_off(): off without keeping (a sequence launch).
     bool pick(unsigned track, unsigned pattern);
+    bool pick(unsigned track, unsigned pattern, LaunchAt at);
     bool pick_off(unsigned track);
-    void track_off(unsigned track);
+    void track_off(unsigned track, LaunchAt at);
     bool keep(unsigned track, int target); // target: a pattern or scene_stops
     uint32_t stopped_now() const;          // tracks a follow action's STOP stopped, while patterns play
     // seq-sheet2 B (round 2, shell/chain_jobs.cpp): the pattern chain. chain_start() makes the selected track's chain
@@ -357,8 +379,10 @@ public:
     void chain_tick();
     void sequence_chain_tick(unsigned t, uint32_t bar);
     std::array<bool, track_count> chain_queued {}; // the next of the chain is queued for the bar line
+    std::array<uint32_t, track_count> chain_queued_start {}; // the pass playing when it was queued (EngineHost::start_of)
     // A chain of sequences: the tick the lead's sequence in the chain began (or begins, queued; UINT32_MAX: at Play).
     std::array<uint32_t, track_count> chain_from {};
+    std::array<uint32_t, track_count> chain_seen {}; // and where the playhead was at the last look (moved back: from there)
     bool chaining = false;                         // chain_tick() launching: the chain stays
     // Roadmap P5 (shell/scene_jobs.cpp): scenes, a pattern or off kept for each track with a name and tempo of its own
     // (Seq held + Shift + pad, or a pad on SEQUENCES), and patterns' follow actions (model/follow.h; the audio thread
@@ -425,6 +449,12 @@ public:
     void push_plugin_preset();                // PRESETS' Push: into the folder under the cursor, or load the preset
     void back_plugin_presets();               // PRESETS' B1: out of the folder in view, else back where it came from
     void plugins_tick(uint32_t now);
+    // Purist's Knob FX on a card VST2 effect (phase 9; knob_fx.cpp): the card's list read once, the plug-in's values
+    // read into Project::stock_knob once it opens, each knob's value text.
+    void stock_vst_tick();
+    // The insert's plug-in entry set to its VST2 effect's library (`fresh`: opened again at its defaults even if it was).
+    void stock_vst_plugin(bool fresh);
+    uint32_t stock_vst_synced = 0; // the plug-in's generation whose values were read
     int plugin_in_focus() const; // the entry the page in view shows, -1 none
     bool plugin_screen_input(ScreenKey key, int value); // an input handed to the plug-in screen in view (shell/screen_view.h); false: none
     bool plugin_screen_key(ScreenKey key); // MUTE or ERASE tapped: to the plug-in's own page when it takes the key; false: Rhythmer's job
@@ -629,7 +659,9 @@ public:
     unsigned save_loop_errors = 0;
     std::string recovery_offer, recovery_origin, last_save_folder;
     std::string save_picker_from, save_name, save_target, save_from, save_id, save_old_folder;
-    std::vector<uint8_t> save_bytes;
+    std::vector<uint8_t> save_bytes, save_linked_bytes;
+    std::vector<CollectedSample> save_samples;
+    std::vector<std::pair<std::string, SampleChop>> save_sample_chops;
     uint64_t save_ticket = 0, save_before_hash = 0, recovery_hash = 0;
     bool last_save_failed = false;
     bool save_pending = false, save_queued = false, save_is_recovery = false, recovered_project = false;
@@ -665,6 +697,7 @@ public:
     // loaded onto one starts from them, as in the stock app. Null: Rhythmer's new pad (PadSound {}).
     std::shared_ptr<const StockEmptyPads> stock_empty;
     PadSound empty_pad(unsigned track, unsigned pad) const;
+    std::string load_asked;    // stock_projects: the project the "Load project" question opens (UiState::Ask::LoadProject)
     bool save_internal = true; // stock_projects: the Save sheet's last place, Internal after a start, as the stock app's
     bool save_sample_internal = true; // stock_record: Save Sample's last place, Internal after a start
     bool mixdown_internal = true;     // stock_song: the song's mixdown's last place, Internal after a start
@@ -726,6 +759,9 @@ public:
     std::bitset<sample_slots> loading_instruments; // the project's sample slots that hold an instrument, a bit each (switch_to)
     uint32_t loading_moved = 0;       // when something last came in (ms)
     unsigned samples_to_load = sample_slots; // next sample slot to (re)load after a switch
+    // Issue 90: the files found on the card for samples the project opened without, named in their place and read;
+    // marked to save, so the next save copies them in. `asked`: how many were looked for.
+    void relink_samples(const std::vector<RelinkedSample>& found, unsigned asked);
     std::vector<uint16_t> slots_waiting;     // slots sample_slot() named while the library's queue was full: asked for again each pass
     // Roadmap P4 (docs/MIDI_TRACKS.md M4-M5): SysEx files read for MIDI tracks, waiting for MidiIo to send them; the
     // input each MIDI track was last told it plays, and when (sent again a second on, a track reload forgets it).
@@ -940,6 +976,7 @@ public:
     void send_click();
     void send_repeat_velocity();
     void send_mute_kind(); // Settings > SEQ > Mute (issue 27): Audio or Notes, to the audio thread
+    void send_slice_fade(); // issue 82: Settings' Slice fade to the samplers
     // Capture (Shift + Seq Record; round 2, capture C; roadmap P5): the last bars every track played (the phrase, or as
     // many bars as Settings keeps), each track's into its next empty pattern, which then plays; one undo. Nothing
     // played, or no pattern empty: a notice, and nothing changes.
@@ -993,7 +1030,25 @@ public:
     void midi_panic();
     unsigned midi_panics = 0;
 
+    // Settings' SYSTEM page, USB HOST row (shell/usb_host.h): "OK on|off|otg" or "ERR ..." for `rhythmer-usb-host status`.
+    std::string usb_host_status();
+    // The port's own switch: any thread asks with want(), the service thread carries it out with service().
+    UsbHost& usb_port() { return usb_host; }
+    bool usb_port_is_host() const { return usb_host.host(); }
+    // MIDI thread, under the shell's lock: how the last switch went; the row shows the role the port has now.
+    void usb_host_answer(UsbHost::Answer answer);
+    // The USB DEVICE page: the USB audio devices' names (RhythmerApp hands them over on the MIDI thread), the one in
+    // hand by index (its cards: Settings::use_usb_device), and which one the service thread opens (any thread).
+    void usb_cards(const std::vector<std::string>& names);
+    void set_usb_card(unsigned at);
+    const std::vector<std::string>& usb_card_list() const { return usb_card_names; }
+    unsigned usb_card_in_use() const { return usb_card_wanted.load(std::memory_order_relaxed); }
+    // Returns the product names for connected non-host, non-hub devices
+    std::vector<std::string> usb_connected_devices() { return usb_host.connected_devices(); }
 private:
+    UsbHost usb_host;
+    std::vector<std::string> usb_card_names;
+    std::atomic<uint8_t> usb_card_wanted {0};
     void double_notes();
     void scale_notes(bool slower);
     unsigned held_pads() const { unsigned n = 0; for (auto& pad : pad_keys) n += pad[0] >= 0; return n; }

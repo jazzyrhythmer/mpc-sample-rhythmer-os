@@ -189,10 +189,12 @@ void Context::restore_master(const MasterState& m) {
                 project.stock_pad_fx.values[n][q] = m.stock_pad_fx.values[n][q];
                 project.pad_fx_params[n][q] = stock_pad_fx_value(n, q, m.stock_pad_fx.values[n][q]);
                 send({Type::PunchParam, 0, uint8_t(q), uint16_t(n), project.pad_fx_params[n][q]});
+                send_stock_pad_fx(n, q);
                 dirty = true;
             } else if (project.pad_fx_params[n][q] != m.pad_fx[n][q]) set_pad_fx_param(n, q, m.pad_fx[n][q]);
     if (stock_knob_fx() && !(project.stock_knob == m.stock_knob)) { // the stock app's Knob FX insert as it was
         project.stock_knob = m.stock_knob;
+        stock_vst_plugin(false); // a VST2 effect's plug-in again where another has been picked since
         send_stock_knob();
         dirty = true;
     }

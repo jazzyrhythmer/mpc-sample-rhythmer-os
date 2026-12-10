@@ -73,7 +73,7 @@ void draw(Paint& p, const Snapshot& s) {
     if (held) { draw_patterns(p, s, c); return; }
 
     // Two beats: the grid of Q, the swung steps where they land, each note written (ring) and played (dot).
-    double q = pattern.q(), beat = s.project.beat_ticks(), span = 2 * beat;
+    double q = pattern.q(), beat = s.project.beat_ticks(s.track().pattern), span = 2 * beat;
     double late = division_triplet(pattern.division) ? 0 : q * (std::clamp<int>(f.swing, 50, 75) - 50) / 50.0;
     float x0 = zone::pad, w = zone::width - 2 * zone::pad, line_y = zone::picture_y + 46;
     auto x_of = [&](double tick) { return x0 + float(tick / span) * w; };

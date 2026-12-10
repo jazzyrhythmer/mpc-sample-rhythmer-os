@@ -90,9 +90,18 @@ See [Pad sends](mixer-and-effects.md#pad-sends) for an example.
 
 ![SENDS on a kit](../images/screens/stagekitsends.png)
 
-**TUNE**: **K1** semitones, **K2** fine tune in cents, **K3** Warp (Off,
-50–200 %, or Seq to fit the sample to the tempo). **SHIFT** + **K3** sets
-the number of beats in the sample.
+**TUNE**: **K1** semitones, **K2** fine tune in cents (−90 to +90), **K3**
+Warp (Off, 50–200 %, or Seq to fit the sample to the tempo). **SHIFT** +
+**K3** sets the number of beats in the sample.
+
+The tuner under the waveform shows the note a hit of the pad plays and how
+many cents it is off that note (amber off, green within 3 cents). Press
+**SHIFT** + **B1** (**TUNE**) to set **K2** so that note is in tune;
+Undo (**SHIFT** + **−**) takes it back. A sample with no single note (a drum, a phrase, a
+chord) shows **No note**, and **TUNE** does nothing. A keygroup track of one
+sample shows the tuner too; a multisampled instrument does not.
+
+![TUNE: the tuner reads A, 18 cents flat](../images/screens/tunenote.png)
 
 **PLAY**: **K1** Mono or Poly, **K2** mute group, **K3** start offset.
 **SHIFT** + **K2**: Pad Link. **SHIFT** + **K3**: loop crossfade. New pads
@@ -108,7 +117,9 @@ colours on every kit page.
 ![COLOUR](../images/screens/stagekitcolour.png)
 
 **FOLLOW**: the kit follows the project tempo. **K1** on or off, **K2** the
-mode (Beats, Tones or Tape), **K3** how pitch follows.
+mode (Beats, Tones or Tape), **K3** how pitch follows. Only the kit's loops
+follow, samples with a steady beat; drum hits, even long ones such as a
+cymbal, keep their speed. To fit a pad with no steady beat, set its Warp.
 
 ![FOLLOW](../images/screens/stagekitfollow.png)
 
@@ -236,6 +247,10 @@ its files are played as they are. FLAC, Ogg, AIFF and SoundFont samples are
 decoded into `Rhythmer/Cache` on the card the first time, which can take a
 while for a large library. After that the instrument opens at once.
 
+Up to 256 instrument notes, on all tracks together, read from the card at
+once. Past that, a new note takes the place of the oldest note already
+released, which fades out.
+
 On an instrument pad, Stage's **TRIM** page shows **ZONES**: the
 instrument's key and velocity zones over a keyboard. The key you play
 selects the zone. **K1** selects a zone, **K2** tunes it and **K3** sets its
@@ -270,10 +285,19 @@ wheel to go through them, and press **Push** to open one. An expansion
 without a picture shows its initials. An `.xpn` that is not installed yet
 shows its cover with a down arrow: **Push** installs it.
 
+Any other folder shows the same view when at least half of its rows are
+expansions (folders with an `Expansion.xml`, or `.xpn` files), so packs kept
+in a folder of your own, such as `Packs`, show their covers too. A folder of
+samples with one expansion among them stays a list.
+
 ![The Expansions folder](../images/screens/samplesexpansions.png)
 
 On a keygroup track, expansions with keygroups come first, and in a folder
 keygroup programs come before kits. On any other track, kits come first.
+Settings > SCREEN > **Expansions** sets the order of the expansions:
+**Track type** (as above), **Name**, or **Maker** (the maker in the
+expansion's `Expansion.xml`, then the name). Track type and Maker need each
+expansion read once: the first time a folder opens, it is listed by name.
 Rhythmer reads each program to tell a kit from a keygroup, so it does not
 matter what the expansion calls itself.
 
@@ -394,7 +418,7 @@ to go back to **TRIM**. Chop does not work on a sampled instrument.
 | **ERASE** + pad | Take a slice out: it joins the one before (pad 1's joins the one after), and the pads after it move down one. **ERASE** on its own takes out the selected slice. |
 | **ERASE** + **CHOP** | Take every cut out. |
 
-Every cut lands on a zero crossing, so slices do not click.
+Every cut lands on a zero crossing, and each slice fades in and out over 2 ms, so slices do not click. If a cut in bass or noise still clicks, set a longer fade in Settings > PADS > **Slice fade**.
 
 A slice's pad plays it with the chopped pad's tuning and Warp, as it plays
 once it is on a pad. A Manual take plays the sample at its own speed.

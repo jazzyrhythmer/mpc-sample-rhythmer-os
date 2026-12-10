@@ -455,6 +455,7 @@ void Context::plugins_tick(uint32_t at) {
         else if(t.layout==PadLayout::Drums){t.layout=PadLayout::Scale;if(t.octave==2)t.octave=4;}
     }
     split_shared_plugins();
+    if (stock_knob_fx()) stock_vst_tick(); // Purist's Knob FX on a card VST2 effect (phase 9)
     plugins->sync(project, plugins_asleep());
     delete_tick(*this); // the picker listed again once a plug-in is deleted (shell/delete_jobs.h)
     // The web page installed or deleted a plug-in: an open picker lists again, its cursor on the plug-in it was on.
@@ -483,11 +484,16 @@ void Context::plugins_tick(uint32_t at) {
             view.shift = ui.shift;
             view.playing = host.playing();
             view.colour = ui::track_colour(ui.track).getARGB() & 0xffffffu;
+            if (const auto& t = track(); t.engine == EngineKind::Plugin && drum_pads(t)) view.bank = uint8_t(drum_bank(t) + 1); // issue 99
             for (unsigned k = 0; k < 3; ++k) { view.pots[k] = ui.pots[k].position; view.live[k] = ui.pots[k].engaged ? 1 : 0; }
         }
         plugins->screen_view(view);
     }
     companion_requests();
+    { // issue 99: the selected plug-in track's own pad colours, for the pad lights
+        const auto& t = track();
+        ui.plugin_pads_on = t.engine == EngineKind::Plugin && t.plugin < max_plugins && plugins->screen_pads(t.plugin, ui.plugin_pads);
+    }
     // The cards' texts twenty times a second; at once for another plug-in in focus, so a track whose plug-in draws its
     // own screen opens on PANEL, not on PRESETS for a moment (shell/features.h, plugin_screen_staged()).
     const int entry = plugin_in_focus();

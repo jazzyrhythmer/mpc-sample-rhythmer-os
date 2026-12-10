@@ -16,6 +16,8 @@ namespace rhythmer {
 struct Binding {
     enum class Kind : uint16_t {
         None, Param, Level, Pan, Send, Root, Scale, Layout, Engine, Jump, Audition, StepLength, StepVelocity, StepChance,
+        // StepLength / StepVelocity / StepChance with id 1: step entry's note a pad wrote last (UiState::entry_note), its
+        // own values; what pads write next keeps the Entry values (issue 125).
         ModSource, ModDest, ModAmount, // id: the route
         PatternSteps, Division, Swing, // Patterns: PatternSteps the length in sixteenths (Shift + K1, issue 27)
         PatternLength, TimeSignature,  // Patterns: K1 1, 2, 3 .. 16, 24 .. 128 bars; Shift + K2 the project's signature
@@ -155,6 +157,7 @@ struct Binding {
         // power of two (0..7), and in bars (Shift); Q, one of the stock app's six (0..5: 1/8 .. 1/32T); the project's
         // time signature, one of the stock app's thirteen (model/project.h stock_signatures); RT Swing 0-100 %.
         StockLength, StockBars, StockDivision, StockSignature, RtSwing,
+        RollZoom, // Roll's Shift + K3: the view's width, a stop of roll_zoom_stops() (shell/roll.h)
     };
     Kind kind = Kind::None;
     int32_t id = 0;      // Param: the parameter
@@ -170,10 +173,16 @@ struct Binding {
     // range wider than the pot's 128 places would otherwise step over it (ZONES' TUNE went -1, +1), and a card
     // whose middle is "none" (a trim, a tune, a pan) must turn back to it by hand.
     int at(int position) const {
-        if (min < 0 && max > 0 && position == (-min * 127 + (max - min) / 2) / (max - min)) return 0;
-        return min + (position * (max - min) + 63) / 127;
+        // In 64 bits: a trim's range is the sample's frames, and (frames * 127) passes INT_MAX from 6:23 at 44.1 kHz.
+        const int64_t span = int64_t(max) - min;
+        if (min < 0 && max > 0 && position == (-int64_t(min) * 127 + span / 2) / span) return 0;
+        return int(min + (int64_t(position) * span + 63) / 127);
     }
 };
+
+// A kit card as Sample mode shows it under app_profile stock_steps (Volume, the envelopes, Cutoff, Reso, Depth and
+// Fine Tune at the stock app's steps, the kit's volume in hundredths); any other card as it is.
+Binding stock_card(const Track& track, const Binding& b);
 
 // The cards for a page; `pattern` is the selected track's playing pattern.
 // While Shift is held a card with a second parameter (shift_bindings())
@@ -255,9 +264,10 @@ unsigned page_chain(const Project& project, const UiState& ui);
 constexpr unsigned pattern_lengths[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 24, 32, 48, 64, 96, 128};
 constexpr unsigned pattern_step_max = 64;
 constexpr unsigned pattern_length_count = sizeof(pattern_lengths) / sizeof(pattern_lengths[0]);
-// A pattern's length in whole bars of the project's signature, rounded up.
-inline unsigned pattern_bars(const Project& project, const Pattern& pattern) {
-    return std::max(1u, unsigned((pattern.length + project.bar_ticks() - 1) / project.bar_ticks()));
+// A pattern's length in whole bars of its signature (pattern number n's, issue 93), rounded up.
+inline unsigned pattern_bars(const Project& project, const Pattern& pattern, unsigned n) {
+    const unsigned bar = std::max(1u, project.bar_ticks(n));
+    return std::max(1u, unsigned((pattern.length + bar - 1) / bar));
 }
 // K1's pattern length card: 1, 2, 3 .. 16, 24 .. 128 bars by index, and -1 Free below them on an empty pattern whose sequence
 // has no notes on another track (shell/free_length.h). A Free pattern shows the length a take on it would get.

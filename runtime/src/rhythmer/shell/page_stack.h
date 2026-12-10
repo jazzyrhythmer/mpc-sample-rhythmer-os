@@ -17,8 +17,9 @@ void push_back_stack(UiState& ui, PageId page);
 PageId back_target(const UiState& ui);
 // The SEQUENCE hub (shell/seq_layer.h): Sequences, Patterns, Roll and Motion (one remembered per track), and Step
 // Edit (Shift + Seq) over them. Its home, B1's first page, is Sequences: the pads launch every track, as on the
-// stock app; B1 again is Patterns, one track's.
-constexpr PageId seq_home = PageId::Scenes;
+// stock app; B1 again is Patterns, one track's. With Settings > SEQ > Sequences Off (shell/sequences.h
+// sequences_on) there is no Sequences page: home is Patterns.
+PageId seq_home(const UiState& ui);
 bool seq_editor(PageId page); // Sequences, Patterns, Roll or Motion
 // The selected track's hub page: the one last open on it, else Sequences.
 PageId seq_editor_page(const UiState& ui);

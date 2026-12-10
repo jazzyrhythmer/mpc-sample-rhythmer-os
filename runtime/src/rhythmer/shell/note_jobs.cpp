@@ -26,8 +26,8 @@ void view_of(Context& c, uint32_t& from, uint32_t& to) {
     const auto& p = c.pattern();
     const auto& ui = c.ui;
     unsigned q = p.q();
-    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_columns * q; }
-    else { unsigned bar = std::max(1u, c.project.bar_ticks()); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
+    if (ui.page == PageId::Roll) { from = roll_first(p, ui) * q; to = from + roll_view_steps(p, ui) * q; } // as zoomed (Shift + K3)
+    else { unsigned bar = std::max(1u, c.project.bar_ticks(c.track().pattern)); from = cursor_of(p, ui) * q / bar * bar; to = from + bar; }
     to = std::min(to, p.length);
 }
 
@@ -148,7 +148,7 @@ bool edit_loop_tap(Context& c) {
         from = UINT32_MAX;
         for (auto n : roll_marked_events(p, ui)) { from = std::min(from, p.events[n].tick); to = std::max<uint32_t>(to, p.events[n].tick + 1); }
     } else view_of(c, from, to);
-    const uint32_t bar = std::max(1u, c.project.bar_ticks());
+    const uint32_t bar = std::max(1u, c.project.bar_ticks(c.track().pattern));
     from = from / bar * bar;
     to = std::min<uint32_t>((to + bar - 1) / bar * bar, p.length);
     if (to <= from) to = std::min<uint32_t>(from + bar, p.length);

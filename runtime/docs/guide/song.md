@@ -31,7 +31,7 @@ cursor's bar and time, and the loop.
 | **SHIFT** + encoder push | Add a marker. On a marker: name it. |
 | **−** / **+** | Jump between markers (with no markers, between clip edges). |
 | **PLAY** | Play the song from the cursor. |
-| **SHIFT** + **PLAY** | After the song stopped: continue it from the bar where it stopped. |
+| **SHIFT** + **PLAY** | After the song stopped: continue it from the bar where it stopped. After the song played to its end: play it from bar 1. |
 
 Each clip edit is one undo step. While the loop plays, each time it comes
 round every track's clip plays its pattern from where the song is, so a
@@ -81,8 +81,11 @@ becomes a clip.
 1. Press **PLAY** on Song. The song plays from the cursor.
 2. Press **SEQ RECORD**.
 3. Launch patterns or sequences: on Patterns, on Sequences, or with **SEQ**
-   held. Each launch starts a clip on that track's lane at the next bar.
-   The clip grows a bar at a time while the pattern plays. After 16 bars a
+   held. Each launch starts a clip on that track's lane where it starts: at
+   the next bar, or with Settings > **SEQ** > **Launch** on **Pattern end**
+   when the clip playing on the track (for a sequence, the longest clip
+   playing) ends its pattern. Until then the clip playing goes on.
+   The clip grows a bar at a time while the pattern plays. After 128 bars a
    new clip carries on.
 4. Press **SEQ RECORD** again, or **STOP**. Each clip ends with the bar that
    was playing.

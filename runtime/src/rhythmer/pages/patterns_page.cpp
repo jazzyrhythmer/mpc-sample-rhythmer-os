@@ -75,7 +75,7 @@ void draw_cell(Paint& p, const Snapshot& s, unsigned k) {
     if (notes && sketch.follows && playing) icon(p, Icon::ArrowRight, x + cell_w - 22, y + 4, 8, colour::bg, 1.4f);
     // The sequences that keep this pattern: the first two, then how many more.
     unsigned keeping[2] {};
-    unsigned count = track.used() ? scenes_keeping(track, n, keeping, 2) : 0;
+    unsigned count = track.used() && sequences_on(s.ui) ? scenes_keeping(track, n, keeping, 2) : 0; // Sequences Off: none shown
     if (count) {
         juce::String text = "S" + juce::String(keeping[0] + 1);
         if (count == 2) text += " S" + juce::String(keeping[1] + 1);
@@ -137,8 +137,7 @@ void draw(Paint& p, const Snapshot& s) {
     const auto& scene = s.project.scenes[column];
     if (s.ui.patterns_cards == 2) // FOLLOW: the pattern in hand's
         h.left.push_back(chip("T" + juce::String(s.ui.track + 1) + " P" + juce::String(s.track().pattern % pattern_count + 1), c));
-    else
-        {
+    else if (sequences_on(s.ui)) { // Sequences Off: no sequence in hand, none named
         juce::String id = "SEQ " + juce::String(column + 1), name(scene.name);
         h.left.push_back(chip(name.isEmpty() || name == id ? id : id + " " + name, colour::amber)); // a name of its own beside its number
     }
@@ -246,7 +245,7 @@ void push(Context& c) {
     const unsigned scene = scene_of(c.project, ui);
     if (ui.patterns_cards == 1) { c.name_scene(scene); return; }
     if (ui.patterns_cards == 2) { c.follow_to_column(); return; }
-    c.launch_scene(scene);
+    if (sequences_on(ui)) c.launch_scene(scene); // Sequences Off: no sequence to go back to
 }
 
 // The wheel: the track (the VARY sheet: its rows; Shift: the playhead).
@@ -276,12 +275,16 @@ void soft(Context& c, int key) {
     }
     if (ui.shift) { // SCENE, FOLLOW: their cards (again: the pattern's); VARY: its sheet
         ui.shift_used = true;
-        if (key == 0) ui.patterns_cards = ui.patterns_cards == 1 ? 0 : 1;
+        if (key == 0 && sequences_on(ui)) ui.patterns_cards = ui.patterns_cards == 1 ? 0 : 1;
         if (key == 1 && follow_shown(ui)) ui.patterns_cards = ui.patterns_cards == 2 ? 0 : 2;
         if (key == 2) { ui.patterns_cards = 0; ui.sheet_open = true;ui.gen8_mode=0;ui.sheet_row=0; }
         return;
     }
-    if (key == 0) { ui.patterns_cards = 0; c.open(PageId::Scenes); return; } // B1 again: round to its first page, Sequences
+    if (key == 0) { // B1 again: round to its first page, Sequences (Sequences Off: Patterns stays)
+        ui.patterns_cards = 0;
+        if (sequences_on(ui)) c.open(PageId::Scenes);
+        return;
+    }
     seq_hub_soft(c, key);
 }
 } // namespace

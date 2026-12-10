@@ -12,6 +12,9 @@
 #include "rhythmer/engine/stock_knob_fx.h"
 #include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/context.h"
+#include "rhythmer/shell/sample_library.h"
+#include "rhythmer/shell/stock_vst2.h"
+#include "rhythmer/plugin/plugin_rack.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -26,7 +29,10 @@ void Context::knob_fx_button() {
     k.on = !k.on;
     if (stock_knob_fx()) { // the stock app's: the mode alone (its insert plays either way), a pop-up naming the effect
         ui.knob_cursor = project.stock_knob.fx;
-        if (k.on) notice(std::string("Knob FX: ") + stock_knob_fx(project.stock_knob.fx).name);
+        const unsigned fx = project.stock_knob.fx;
+        const auto& vsts = stock_vst2_list(); // a card VST2 effect's own name (phase 9)
+        if (k.on) notice("Knob FX: " + (stock_knob_is_vst2(fx) ? (fx - stock_knob_fx_count < vsts.size() ? vsts[fx - stock_knob_fx_count].name : std::string())
+                                                                  : std::string(stock_knob_fx(fx).name)));
         send_knob_state();
         return;
     }
@@ -45,10 +51,18 @@ void Context::knob_fx_button() {
 void Context::knob_fx_load(unsigned entry) {
     if (stock_knob_fx()) { // the stock app's insert: the effect picked at its defaults (the same one again: as it is)
         auto& s = project.stock_knob;
-        if (entry >= stock_knob_fx_count) return;
+        if (entry >= stock_knob_list_count()) return;
         if (s.on && s.fx == entry) return;
-        s.on = true; s.fx = uint8_t(entry);
+        // A card VST2 effect (phase 9): its plug-in in the entry the insert keeps for one (kept while one of the 28
+        // plays, unused then), else a free one, opened at its own defaults.
+        unsigned plugin = s.plugin;
+        for (unsigned e = 0; stock_knob_is_vst2(entry) && plugin >= max_plugins && e < max_plugins; ++e)
+            if (!project.plugins[e].used()) plugin = e;
+        if (stock_knob_is_vst2(entry) && plugin >= max_plugins) { notice("No room for another plug-in"); return; }
+        s.on = true; s.fx = uint8_t(entry); s.plugin = uint8_t(plugin);
         s.values = stock_knob_defaults(entry);
+        if (stock_knob_is_vst2(entry)) stock_vst_plugin(true);
+        ui.stock_vst_text = {};
         send_stock_knob();
         dirty = true;
         return;
@@ -69,11 +83,15 @@ void Context::knob_fx_load(unsigned entry) {
 void Context::knob_fx_param(unsigned q, int value) {
     if (stock_knob_fx()) { // the stock app's: a knob's 0..127 as its value 0..1 (a list's choice)
         auto& s = project.stock_knob;
-        const int at = stock_knob_param(s.fx, q);
+        const int at = ui.stock_vst_param(s.fx, q);
         if (at < 0) return;
         s.on = true;
         s.values[size_t(at)] = stock_knob_from_cc(s.fx, q, value);
         send_stock_knob_value(unsigned(at));
+        if (s.vst2() && plugins) { // the plug-in's parameter, and its value as it shows it
+            plugins->set_param_index(s.plugin, plugins->live_generation(s.plugin), at, int(std::lround(s.values[size_t(at)] * plugin_param_max)));
+            std::snprintf(ui.stock_vst_text[q % 6].data(), ui.stock_vst_text[q % 6].size(), "%s", plugins->param_text(s.plugin, at).c_str());
+        }
         dirty = true;
         return;
     }
@@ -179,11 +197,51 @@ void Context::knob_fx_bypass() {
     dirty = true;
 }
 
-// The stock app's Knob FX insert to the engine: its effect and whether it is off, then its values.
+int UiState::stock_vst_param(unsigned fx, unsigned k) const {
+    const int at = stock_knob_param(fx, k);
+    return stock_knob_is_vst2(fx) && stock_vst_params && at >= int(stock_vst_params) ? -1 : at;
+}
+
+void Context::stock_vst_plugin(bool fresh) {
+    const auto& s = project.stock_knob;
+    if (!s.vst2() || s.fx - stock_knob_fx_count >= stock_vst2_list().size()) return;
+    const auto& vst = stock_vst2_list()[s.fx - stock_knob_fx_count];
+    auto& ref = project.plugins[s.plugin];
+    if (!fresh && vst.path == ref.path) return;
+    ref = PluginRef {};
+    std::snprintf(ref.path, sizeof(ref.path), "%s", vst.path.c_str());
+    std::snprintf(ref.name, sizeof(ref.name), "%s", vst.name.c_str());
+    if (plugins) plugins->restore(s.plugin, {}); // at its own defaults, not with the state the entry had
+    stock_vst_synced = 0;                        // its values read once it is open
+    ui.stock_vst_params = 0;
+}
+
+void Context::stock_vst_tick() {
+    stock_vst2_scan(library ? library->card() : std::string()); // the card's VST2 effects, as the stock app reads them at its start
+    auto& s = project.stock_knob;
+    if (!s.on || !s.vst2() || !plugins) { ui.stock_vst_text = {}; ui.stock_vst_params = 0; return; }
+    const uint32_t generation = plugins->live_generation(s.plugin);
+    if (generation && generation != stock_vst_synced) { // newly open: the knobs show its values
+        std::vector<float> values;
+        if (plugins->param_values(s.plugin, values)) {
+            for (size_t n = 0; n < values.size() && n < s.values.size(); ++n) s.values[n] = std::clamp(values[n], 0.0f, 1.0f);
+            ui.stock_vst_params = uint8_t(std::min<size_t>(values.size(), 255));
+            stock_vst_synced = generation;
+        }
+    }
+    for (unsigned q = 0; q < 6; ++q) {
+        const int at = ui.stock_vst_param(s.fx, q);
+        const std::string text = at >= 0 && generation ? plugins->param_text(s.plugin, at) : std::string();
+        std::snprintf(ui.stock_vst_text[q].data(), ui.stock_vst_text[q].size(), "%s", text.c_str());
+    }
+}
+
+// The stock app's Knob FX insert to the engine: its effect and whether it is off (a VST2 effect's plug-in entry in bits
+// 8-15), then its values.
 void Context::send_stock_knob() {
     const auto& s = project.stock_knob;
     Command c {Type::KnobFx, 0, 0, 5, int16_t(s.fx)};
-    c.position = (s.on ? 1u : 0u) | (s.bypass ? 2u : 0u);
+    c.position = (s.on ? 1u : 0u) | (s.bypass ? 2u : 0u) | uint32_t(s.plugin) << 8;
     send(c);
     for (unsigned n = 0; n < s.values.size(); ++n) send_stock_knob_value(n);
 }

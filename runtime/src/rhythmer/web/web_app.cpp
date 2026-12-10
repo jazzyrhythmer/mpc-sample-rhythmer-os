@@ -142,7 +142,7 @@ Reply WebApp::mirror() {
                              "<link rel=\"stylesheet\" href=\"/app.css\">";
     if (uint16_t at = current().mirror_port) {
         const std::string port = std::to_string(at);
-        return {200, "text/html; charset=utf-8", head + "<script>location.replace('//' + location.hostname + ':" + port + "/')</script>"
+        return {200, "text/html; charset=utf-8", head + "<script>location.replace('http://' + location.hostname + ':" + port + "/')</script>"
                 "</head><body><main><p><a href=\"http://192.168.155.1:" + port + "/\">Screen Mirror</a></p></main></body></html>"};
     }
     return {200, "text/html; charset=utf-8", head + "</head><body><main><p>Screen Mirror is off. On the MPC: Settings, SCREEN, "

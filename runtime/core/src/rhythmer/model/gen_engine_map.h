@@ -34,6 +34,8 @@ inline constexpr GenEngine gen_engines[]={
 {"RHYTHMER - Move - fizzik - Fizzik","Fizzik",false,false,false,24,96,{4,2,12,14,0,0,0,0},{-1,-1,-1,-1,-1,4,-1,20,2,-1,-1,8,-1,-1,12,14,-1,-1,-1,3,-1,-1,-1,-1,-1,-1,-1,4}},
 {"RHYTHMER - Move - weird-dreams - Weird Dreams","Weird Dreams",true,false,false,24,96,{0,0,0,12,0,1,5,2},{0,42,-1,-1,-1,-1,-1,-1,-1,-1,256,-1,-1,88,-1,12,-1,-1,-1,-1,402,33,-1,-1,-1,-1,-1,168}},
 {"RHYTHMER - Move - krautdrums - KrautDrums","KrautDrums",true,false,false,24,96,{0,0,0,8,0,5,-1,2},{-1,-1,-1,-1,-1,0,-1,-1,-1,-1,-1,-1,-1,-1,-1,8,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,0}},
+{"RHYTHMER - Move - chordism - Chordism","Chordism",false,false,false,36,84,{10,47,3,1,0,0,0,0},{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}},
+{"RHYTHMER - Move - hush1 - HUSH ONE","HUSH ONE",false,true,false,24,84,{1,-1,3,8,0,0,0,0},{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}},
 {"RHYTHMER - Rhythmer Kit","Rhythmer Kit",true,false,false,36,99,{0,0,0,0,0,0,0,0},{-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}},
 };
 inline constexpr int gen_kit_programs[]={18,5,6,0,8,9,10,12};

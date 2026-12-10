@@ -65,7 +65,7 @@ void draw(Paint& p, const Snapshot& s) {
     // One bar: beats numbered under it, the one playing bright.
     float x = zone::pad, y = zone::picture_y + 4, w = zone::width - 2 * zone::pad, h_ = zone::picture_h - 26;
     p.fill(x, y, w, h_, colour::quiet, 3);
-    unsigned beats = std::max(1u, s.project.bar_ticks() / std::max(1u, s.project.beat_ticks()));
+    unsigned beats = std::max(1u, s.project.bar_ticks(s.ui.lead_pattern) / std::max(1u, s.project.beat_ticks(s.ui.lead_pattern)));
     int at = s.comp_bar_at, beat_now = at >= 0 ? at * int(beats) / int(comp_bar_columns) : -1;
     for (unsigned b = 0; b < beats; ++b) {
         float bx = x + w * float(b) / float(beats);

@@ -6,12 +6,30 @@
 // no other non-audio call into the plug-in does: false, and nothing done, while one does (try again a tick later).
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 struct sample_screen_frame;
 struct sample_screen_input;
 
 namespace rhythmer {
+
+// Issue 99: the 16 pad colours a plug-in set with pads() (sample_screen_host_2_t, SAMPLE_SCREEN_VST2_PADS), from any
+// thread; read by the MIDI thread for the pad lights. A read may mix two sets for a tick: the next one is whole.
+struct ScreenPads {
+    std::array<std::atomic<uint32_t>, 16> colours {};
+    std::atomic<bool> on { false };
+    void set(const uint32_t* c) {
+        if (!c) { on.store(false, std::memory_order_release); return; }
+        for (unsigned i = 0; i < 16; ++i) colours[i].store(c[i] & 0xffffffu, std::memory_order_relaxed);
+        on.store(true, std::memory_order_release);
+    }
+    bool get(std::array<uint32_t, 16>& out) const {
+        if (!on.load(std::memory_order_acquire)) return false;
+        for (unsigned i = 0; i < 16; ++i) out[i] = colours[i].load(std::memory_order_relaxed);
+        return true;
+    }
+};
 
 class ScreenSource {
 public:
@@ -26,6 +44,8 @@ public:
     // The printed buttons its page takes now, as it last told (SAMPLE_SCREEN_KEY_ bits; any thread). 0: none, as
     // for a plug-in that never tells (melodee.screen-host/1, the 32-bit bridge).
     virtual uint32_t screenKeys() const { return 0; }
+    // Issue 99: the pads' colours it set last (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves them to Rhythmer.
+    virtual bool screenPads(std::array<uint32_t, 16>&) const { return false; }
     // Its next block should run although the rack let it sleep (plugin/idle_gate.h): it asked to be run (a screen
     // input its audio side takes; CLAP's request_process), or a value waits for it. Any thread.
     virtual bool wantsProcess() const = 0;

@@ -1,0 +1,28 @@
+{
+  "based_on": "Melodee v0.13.2",
+  "upstream": "ab33100de0e50d1655cb202a5c09c446bbc22cdf",
+  "base": "684cea4d474671bfa0d9c24283a8097eacf0a3fe",
+  "core": "52922c8b2253749c9a01b24962c94d01f4827015",
+  "sample_plugin_sdk": "6c7c7984035b98b46fd8a783de5bf91eb021c50a",
+  "rhythmer_release_baseline": "4d4ea3bee8202179f01e668fb0339d4704ad0650",
+  "engines": {
+    "chordism": {
+      "repo": "charlesvestal/schwung-chordism",
+      "tag": "v0.3.15",
+      "source_commit": "5f8862ed853a0650317a2eed985e56932dd864a4",
+      "dsp_sha256": "0bbc522d14e4f529bc940de9a5105e94361734ea7ea37e9595d97f1d86601fb5"
+    },
+    "hush1": {
+      "repo": "charlesvestal/schwung-hush1",
+      "tag": "v0.2.8",
+      "source_commit": "d6066118f15f6e97fba53d2f933fe29a0766dbeb",
+      "dsp_sha256": "bafed5f0dd746b9ad95613d22b06419fe2a4fbd8c631ee250a19a1831feaf000"
+    },
+    "simian": {
+      "repo": "legsmechanical/schwung-simian",
+      "tag": "v0.1.0",
+      "source_commit": "647c2bb8b867e922f5240dec4b40a513cbb61b9e",
+      "dsp_sha256": "3977e092c56013212de839fbd82877d41bf70cd396812dc324f5981540da5f51"
+    }
+  }
+}

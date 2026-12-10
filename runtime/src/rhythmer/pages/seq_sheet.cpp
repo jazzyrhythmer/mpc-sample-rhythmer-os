@@ -21,7 +21,7 @@ using namespace ui;
 
 namespace {
 juce::String bars_text(const Snapshot& s, uint32_t length) {
-    unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, unsigned((length + bar - 1) / bar));
+    unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, unsigned((length + bar - 1) / bar));
     return juce::String(bars) + (bars == 1 ? " bar" : " bars");
 }
 
@@ -43,7 +43,7 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
     bool blink = (s.now / 150) % 2;
 
     p.fill(0, zone::soft_y, zone::width, zone::soft_h + zone::header_h + zone::picture_h, colour::bg);
-    soft_keys(p, {{"SEQUENCES", "ROLL", motion_key(s)}, -1, c});
+    soft_keys(p, {{seq_b1_key(s), "ROLL", motion_key(s)}, -1, c});
     const bool every = sequences_lit(s.ui); // the pads are sequences: every track
     Header h = header_of(s);
     // the pads chip names it: PATTERNS, the selected track's (shell/pad_job.h)
@@ -138,7 +138,7 @@ void draw_seq_sheet(Paint& p, const Snapshot& s) {
         float vw = p.text(value, x + 44, ry, w - 44, 18, style);
         if (sub.isNotEmpty() && pattern >= 0) p.text(sub, x + 48 + vw, ry + 2, w - 52 - vw, 14, p.fit(sub, plain(colour::sec, type::small), w - 52 - vw, type::floor));
     };
-    row(y + 42, "NEXT", next, track.chained() ? juce::String("at its end") : juce::String("next bar"));
+    row(y + 42, "NEXT", next, track.chained() || s.ui.settings.launch_at_end ? juce::String("at its end") : juce::String("next bar")); // Launch
     int own = -1;
     unsigned owns = every && !track.chained() ? own_patterns(s.project, s.ui, own) : 0;
     if (owns) { // a track off the sequence, on a pattern of its own (made on the Patterns page): its number and its pattern

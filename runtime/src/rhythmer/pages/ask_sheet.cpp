@@ -70,11 +70,14 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
     case Ask::ClearPattern: { // Seq held + Erase + a pad
         unsigned pattern = unsigned(s.ui.ask_target) % pattern_count;
         unsigned notes = s.sketches[track][pattern].count, moves = s.sketches[track][pattern].moves;
-        juce::String what = count_of(notes, "note", "notes");
+        const bool take = s.sketches[track][pattern].audio.used(); // an audio track's (issue 135)
+        juce::String what = take && !notes ? juce::String("Its audio") : count_of(notes, "note", "notes");
+        if (take && notes) what += " and its audio";
         if (moves) what += " and " + count_of(moves, "motion move", "motion moves");
+        const bool one = take ? !notes && !moves : notes + moves == 1;
         sheet.title = "Clear pattern " + juce::String(pattern + 1) + "?";
-        sheet.lines = {what + " of track " + juce::String(track + 1) + (notes + moves == 1 ? " goes." : " go."),
-                       notes + moves == 1 ? juce::String("Undo brings it back.") : undo_line};
+        sheet.lines = {what + " of track " + juce::String(track + 1) + (one ? " goes." : " go."),
+                       one ? juce::String("Undo brings it back.") : undo_line};
         sheet.chip = "P" + juce::String(pattern + 1);
         sheet.chip_colour = colour_of(s);
         sheet.name = "TRACK " + juce::String(track + 1);
@@ -214,6 +217,12 @@ void draw_ask_sheet(Paint& p, const Snapshot& s) {
         sheet.icon = Icon::Card;
         sheet.title = "Sample Already Exists";
         sheet.lines = {"Would you like to overwrite it?"};
+        verb = "YES"; verb_glyph = Icon::Check; cancel = "NO";
+        break;
+    case Ask::LoadProject: // app_profile stock_projects: a project picked on an app's own Load list, as the stock app asks
+        sheet.icon = Icon::Folder;
+        sheet.title = "Load project";
+        sheet.lines = {"This will replace everything in memory.", "Do you want to continue?"};
         verb = "YES"; verb_glyph = Icon::Check; cancel = "NO";
         break;
     case Ask::Flatten: { // app_profile stock_sample_mode: the stock app's Resample Pad, its tail on the wheel

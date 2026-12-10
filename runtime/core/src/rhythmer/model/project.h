@@ -425,8 +425,8 @@ struct Track {
 // The track colour a track shows (0-15): the one picked for it (Track::colour), else its place's.
 inline unsigned track_colour_slot(const Track& track, unsigned index) { return track.colour ? (track.colour - 1u) % 16u : index % 16u; }
 
-// Time signatures the project can take (Shift + K2 on Patterns), as on the
-// MPC: every pattern shares it.
+// Time signatures the project can take (Shift + K2 on Patterns); under BPM per
+// pattern each pattern number may take its own (issue 93: pattern_signature).
 struct TimeSignature { uint8_t beats = 4, unit = 4; };
 constexpr TimeSignature time_signatures[] {
     {1, 4}, {2, 4}, {3, 4}, {4, 4}, {5, 4}, {6, 4}, {7, 4}, {8, 4}, {9, 4},
@@ -475,6 +475,9 @@ struct Project {
     bool seq_tempo = false;
     std::array<uint16_t, pattern_count> pattern_tempo {};
     uint8_t signature = common_time; // index into time_signatures
+    // Issue 93: with seq_tempo on (BPM per pattern), pattern n's own time signature too, index into time_signatures
+    // plus one; 0 none (it plays in the project's). Off, every pattern plays in the project's.
+    std::array<uint8_t, pattern_count> pattern_signature {};
     uint8_t swing = 50;     // percent, 50 is straight
     uint8_t root = 2;       // 0 C .. 11 B
     uint8_t scale = 0;      // index into scales()
@@ -492,13 +495,17 @@ struct Project {
     // values 0..1 in its state's order, and `bypass` when the insert is off (Knob FX's B3). Heard on the kit's pads
     // that go through the submix under EngineHost::use_stock_pads(), whether Knob FX is on or not, as the stock app
     // plays it. Rhythmer sets none.
+    // A card VST2 effect (phase 9: `fx` past the 28, shell/stock_vst2.h) plays the plug-in of `plugins[plugin]`, which
+    // keeps its own state; `values` then holds its parameters 0-23 as the knobs and its state last showed them.
     struct StockKnob {
         bool on = false, bypass = false;
         uint8_t fx = 9;                     // stock_knob_fx_lp
+        uint8_t plugin = no_plugin;         // a VST2 effect's entry in `plugins`
         std::array<float, 24> values {1.0f, 0.0f};
         float freq() const { return values[0]; }
         float res() const { return values[1]; }
-        bool operator==(const StockKnob& o) const { return on == o.on && bypass == o.bypass && fx == o.fx && values == o.values; }
+        bool vst2() const { return fx >= 28 && plugin < max_plugins; }
+        bool operator==(const StockKnob& o) const { return on == o.on && bypass == o.bypass && fx == o.fx && plugin == o.plugin && values == o.values; }
     };
     StockKnob stock_knob {};
     // The stock app's Compressor (Shift + Pad 5) as an .xpj keeps it, its "Color Compressor" insert on the outputs
@@ -589,6 +596,15 @@ struct Project {
     unsigned bar_ticks() const { return bar_ticks_of(time_signature()); }
     unsigned beat_ticks() const { return ticks_per_quarter * 4 / time_signature().unit; }
     uint32_t max_length() const { return max_bars * bar_ticks(); }
+    // Issue 93: pattern n's (its number on every track): its own under BPM per pattern, else the project's.
+    unsigned signature_index(unsigned pattern) const {
+        unsigned own = pattern_signature[pattern % pattern_count];
+        return seq_tempo && own ? (own - 1) % time_signature_count : signature % time_signature_count;
+    }
+    TimeSignature time_signature(unsigned pattern) const { return time_signatures[signature_index(pattern)]; }
+    unsigned bar_ticks(unsigned pattern) const { return bar_ticks_of(time_signature(pattern)); }
+    unsigned beat_ticks(unsigned pattern) const { return ticks_per_quarter * 4 / time_signature(pattern).unit; }
+    uint32_t max_length(unsigned pattern) const { return max_bars * bar_ticks(pattern); }
     // The tempo pattern n plays at (tenths of a BPM).
     unsigned tempo_of(unsigned pattern) const {
         unsigned own = pattern_tempo[pattern % pattern_count];
@@ -619,6 +635,7 @@ inline unsigned mixer_left_out(const Project& project, bool routes = false) {
 }
 
 inline bool plugin_used_by(const Project& project, unsigned entry) {
+    if (project.stock_knob.on && project.stock_knob.vst2() && project.stock_knob.plugin == entry) return true; // Purist's Knob FX
     for (const auto& t : project.tracks)
         if (t.engine == EngineKind::Plugin && t.plugin == entry) return true;
     for (unsigned n = 0; n < mix_chain_count; ++n)

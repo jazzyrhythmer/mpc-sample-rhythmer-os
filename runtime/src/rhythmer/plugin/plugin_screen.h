@@ -36,9 +36,10 @@ struct ScreenView {
     std::array<int16_t, 3> pots {-1, -1, -1};   // K1-K3: where each pot sits, 0..127, -1 not known
     std::array<uint8_t, 3> live {};             // and whether it drives its value yet
     uint16_t rows = 218;                        // the area's rows, the app's (shell/app_profile.h), at most picture_rows_most
+    uint8_t bank = 0;                           // issue 99: the pad bank in view, 1 = A; 0 a track without banks
     bool operator==(const ScreenView& o) const {
         return entry == o.entry && area == o.area && shift == o.shift && playing == o.playing && colour == o.colour
-            && pots == o.pots && live == o.live && rows == o.rows;
+            && pots == o.pots && live == o.live && rows == o.rows && bank == o.bank;
     }
     bool operator!=(const ScreenView& o) const { return !(*this == o); }
 };

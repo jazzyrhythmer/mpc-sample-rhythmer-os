@@ -57,6 +57,7 @@ public:
     void midi_lost();
     void midi_output(MidiOutput& out, MidiIo::Clock::time_point now, uint32_t now_ms);
     void midi_panic(uint32_t now_ms); // `rhythmer-midi panic`, as MIDI Config's row
+    void usb_host_answer(UsbHost::Answer answer, uint32_t now_ms); // the USB HOST switch done on the service thread
     void looper_ask(const LooperAsk& ask, uint32_t now_ms); // `rhythmer-looper` (shell/looper_jobs.h)
     float volume() const { return main_volume.load(std::memory_order_relaxed); }
     // Any thread: Settings' USB volume, Full: USB-C's main mix at full main volume, the knob left out.
@@ -65,11 +66,19 @@ public:
     bool usb_direct_on() const { return usb_direct.load(std::memory_order_relaxed); }
     bool usb_submixes_on() const { return usb_submixes.load(std::memory_order_relaxed); } // Settings' USB out
     float usb_direct_gain() const { return direct_gain.load(std::memory_order_relaxed); }
+    // Any thread: the USB DEVICE page's cards: where the main mix plays (0 the jacks, 1 the device, 2 both), the
+    // device's out level and its in gain, as gains.
+    unsigned usb_dev_out() const { return dev_out.load(std::memory_order_relaxed); }
+    float usb_dev_out_gain() const { return dev_out_gain.load(std::memory_order_relaxed); }
+    float usb_dev_in_gain() const { return dev_in_gain.load(std::memory_order_relaxed); }
+    // MIDI thread: the USB audio devices on the port, from the service thread.
+    void usb_cards(const std::vector<std::string>& names, uint32_t now_ms);
     unsigned screen() const { return screen_wanted.load(std::memory_order_relaxed); } // brightness %, 0: leave it
     // Any thread: Settings' sample rate and buffer (periods): the card's from start_settings(), else the default.
     unsigned audio_rate() const { return audio_wanted.load(std::memory_order_relaxed) & 0xfffff; }
     unsigned audio_periods() const { return audio_wanted.load(std::memory_order_relaxed) >> 20; }
     // Any thread: Settings' Screen Mirror (on, and its size), published with the audio format.
+    bool usb_port_is_host() const { return context_.usb_port_is_host(); }
     ScreenMirrorMode screen_mirror() const {
         uint32_t wanted = mirror_wanted.load(std::memory_order_relaxed);
         unsigned n = (wanted >> 1 & 7) % ScreenMirror::size_count;
@@ -92,6 +101,9 @@ public:
 
     // Screen thread: a copy of what the page needs, taken under a short lock.
     void snapshot(Snapshot& out, uint32_t now_ms);
+    // Screen thread, before snapshot(): how long a frame takes from its snapshot to the panel (the last draw and SPI
+    // push, base ScreenStats), so the voices' heads are placed where the ear is when the frame is seen (issue 128).
+    void set_screen_lead(uint32_t us) { screen_lead_us = std::min<uint32_t>(us, 60000); }
 
     // Preview writers must serialize their edits with snapshots. They can keep either reference between frames.
     // From then on this shell takes whole snapshots. The live app loads its engine without borrowing either.
@@ -105,7 +117,7 @@ public:
     Context& context() { return context_; }
     // The app's sample library (service thread); the shell follows its changes.
     void set_library(SampleLibrary* library) { library_ = library; context_.library = library; }
-    void set_store(ProjectStore* store) { store_ = store; context_.store = store; }
+    void set_store(ProjectStore* store) { store_ = store; context_.store = store; ui_.starting = store != nullptr; }
     void set_input(InputRoute* input) { input_ = input; context_.input = input; }
     void set_plugins(PluginRack* plugins) { context_.plugins = plugins; } // the app's plug-in rack (plugin/plugin_rack.h)
     void set_printer(PrintEngine* printer) { context_.printer = printer; } // the app's print engine (shell/print_engine.h)
@@ -181,9 +193,12 @@ private:
     std::atomic<float> main_volume {0.7f};
     std::atomic<unsigned> screen_wanted {0}; // 0 until the settings say; then 20..100 %
     std::atomic<uint32_t> audio_wanted {44100u | 3u << 20}; // rate | periods << 20
+    uint32_t screen_lead_us = 0; // set_screen_lead()
     std::atomic<uint32_t> mirror_wanted {3u << 1}; // on | size << 1 | 60 fps << 4: off, 1280 x 960, 30 fps
     std::atomic<bool> usb_full {true}, usb_direct {true}, usb_submixes {false}, file_sharing_wanted {true};
     std::atomic<float> direct_gain {1.0f};
+    std::atomic<uint8_t> dev_out {2};
+    std::atomic<float> dev_out_gain {1.0f}, dev_in_gain {1.0f};
     void want_audio_format() {
         audio_wanted.store(ui_.settings.audio_rate | uint32_t(ui_.settings.audio_periods) << 20, std::memory_order_relaxed);
         mirror_wanted.store(uint32_t(ui_.settings.mirror) | uint32_t(ui_.settings.mirror_size & 7) << 1 | uint32_t(ui_.settings.mirror_fps == 60) << 4,
@@ -193,6 +208,9 @@ private:
         usb_submixes.store(ui_.settings.usb_submixes, std::memory_order_relaxed);
         file_sharing_wanted.store(ui_.settings.file_sharing, std::memory_order_relaxed);
         direct_gain.store(ui_.settings.direct_gain(), std::memory_order_relaxed);
+        dev_out.store(ui_.settings.usb_dev_out % 3, std::memory_order_relaxed);
+        dev_out_gain.store(ui_.settings.usb_dev_level_gain(), std::memory_order_relaxed);
+        dev_in_gain.store(ui_.settings.usb_dev_in_gain(), std::memory_order_relaxed);
     }
     std::atomic<unsigned> power {0};
     unsigned power_seen = 0;
@@ -223,6 +241,8 @@ private:
     void usage_tick(uint32_t now); // MIDI thread, from lights(): the page, the lesson, edits kept, the lines to the card
     void autosave_tick(uint32_t now); // MIDI thread, from lights()
     ProjectStore* store_ = nullptr;
+    uint32_t start_seen = 0; // when lights() first ran (ms): UiState::starting ends start_most_ms after it at the latest
+    static constexpr uint32_t start_most_ms = 15000; // no card, or a store that never looks: the pages after all
     InputRoute* input_ = nullptr;
     CardLink card_link;
     UpdateLink update_link;

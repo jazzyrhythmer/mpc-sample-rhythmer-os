@@ -72,7 +72,11 @@ RhythmerApp::RhythmerApp()
     shell.set_input(&input_route);
     if (rhythmer::stock_flex_beat()) host.use_stock_flex(); // before the first block: it makes the shapes' history
     if (rhythmer::stock_pad_sound()) host.use_stock_pads(); // before the first block: its filters' tables
-    if (rhythmer::stock_comp()) host.use_stock_comp(); // before the first block: its makeup's ring
+    if (rhythmer::stock_comp()) { // the master's end as the stock app's
+        host.use_stock_comp(); // before the first block: its makeup's ring
+        host.use_stock_output(); // no soft knee from -1 dBFS before the converter
+    }
+    if (rhythmer::stock_pad_fx()) host.use_stock_pad_fx(); // before the first block: its delay lines
     if (rhythmer::stock_sequencer()) { // the stock app's Note Repeat, metronome and RT Swing (shell/stock_seq.h), before the first block
         host.use_stock_repeat();
         host.use_stock_click();
@@ -141,6 +145,7 @@ void RhythmerApp::keep_rest_off() {
 void RhythmerApp::audio_opened(const AudioFormat& format) {
     host.set_audio_format(format.rate, format.latency_frames());
     input_route.set_device_rate(format.rate);
+    host_out.set_device_rate(format.rate);
 }
 
 uint32_t RhythmerApp::now_ms() const {
@@ -157,6 +162,25 @@ void RhythmerApp::render(const AudioBlock& input, AudioBlock& output) {
     host.set_usb_submixes(shell.usb_submixes_on());
     host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], input_route.usb_block(audio_frames),
                 usb_full ? usb_block.data() : nullptr);
+    // The USB DEVICE page (a device on the port while it is a USB host): the main mix, after MAIN VOLUME, to the device
+    // at OUT LEVEL when OUT TO is it or Both; the jacks go quiet when it is the device alone and the device plays.
+    input_route.set_host_gain(shell.usb_dev_in_gain());
+    if (host_out_live.load(std::memory_order_acquire)) {
+        const unsigned out_to = shell.usb_dev_out();
+        if (out_to != 0) {
+            const float gain = shell.usb_dev_out_gain();
+            int32_t top = 0;
+            for (size_t i = 0; i < output.size(); ++i) {
+                float v = std::clamp(float(output[i]) * gain, -2147483520.0f, 2147483520.0f);
+                host_out_block[i] = int32_t(v);
+                top = std::max(top, host_out_block[i] == INT32_MIN ? INT32_MAX : std::abs(host_out_block[i]));
+            }
+            host_out.push(host_out_block.data(), audio_frames);
+            float peak = float(top) / 2147483648.0f;
+            if (peak > host_out_peak.load(std::memory_order_relaxed)) host_out_peak.store(peak, std::memory_order_relaxed);
+        }
+        if (out_to == 1 && host_out.state() == UsbStreamState::Running) output.fill(0);
+    }
     // Settings' USB-C in Direct: what a computer plays goes straight to the jacks, dry, while something here would
     // have played it, at the level it would have (before its effects), the direct level and the main volume, eased
     // (base's drivers/direct_monitor.h).
@@ -190,6 +214,13 @@ void RhythmerApp::midi_output(MidiOutput& out, Clock::time_point now) {
         shell.midi(port, injected.packet, now_ms());
     }
     if (panic_asked.exchange(false)) shell.midi_panic(now_ms());
+    if (auto done = rhythmer::UsbHost::Answer(usb_host_done.exchange(0))) shell.usb_host_answer(done, now_ms());
+    if (unsigned serial = machine.usb_cards_serial.load(std::memory_order_acquire); serial != usb_cards_seen) { // the USB DEVICE page's list
+        usb_cards_seen = serial;
+        std::vector<std::string> names;
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); names = machine.usb_cards; }
+        shell.usb_cards(names, now_ms());
+    }
     shell.midi_output(out, now, now_ms());
 }
 
@@ -397,6 +428,13 @@ std::string RhythmerApp::command(const std::string& action, const std::string& a
         panic_asked.store(true);
         return "OK rhythmer-midi panic";
     }
+    if (action == "rhythmer-usb-host") { // rhythmer-usb-host status|on|off: the USB-C port a USB host or a device
+        if (argument.empty() || argument == "status") return shell.context().usb_host_status();
+        if (argument != "on" && argument != "off")
+            return "ERR rhythmer-usb-host status|on|off";
+        shell.context().usb_port().want(argument == "on"); // switched on the service thread; the row follows its answer
+        return "OK rhythmer-usb-host " + argument + " asked";
+    }
     if (action == "rhythmer-midi") { // rhythmer-midi [usb] 90 3c 64
         RemoteMidi m;
         std::string rest = argument;
@@ -485,8 +523,11 @@ std::string RhythmerApp::command(const std::string& action, const std::string& a
 void RhythmerApp::draw(juce::Graphics& g) {
     using namespace rhythmer;
     uint32_t now = now_ms();
-    if (boot_skip.exchange(false, std::memory_order_relaxed)) boot.skip(now);
-    if (boot.covers(now)) { boot.draw(g, now); return; } // the app starts drawing as the animation fades out
+    const bool booting = app_profile().boot_animation;
+    if (boot_skip.exchange(false, std::memory_order_relaxed) && booting) boot.skip(now);
+    if (booting && boot.covers(now)) { boot.draw(g, now); return; } // the app starts drawing as the animation fades out
+    shell.set_screen_lead(session().screen.draw_us.load(std::memory_order_relaxed) +
+                          session().screen.last_push_us.load(std::memory_order_relaxed)); // issue 128
     shell.snapshot(*frame, now);
     { // Settings' Screensaver (shell/screensaver.h): not while the sequencer plays, a take waits or records, or a render runs
         using Take = TakeRecorder::State;
@@ -520,8 +561,9 @@ void RhythmerApp::draw(juce::Graphics& g) {
     frame->mirror_height = session().mirror.height.load(std::memory_order_relaxed);
     frame->mirror_fallback = session().mirror.fallback.load(std::memory_order_relaxed);
     frame->mirror_held = session().mirror.held.load(std::memory_order_relaxed);
+    frame->mirror_port = session().mirror.port.load(std::memory_order_relaxed);
     frame->mirror_network = session().mirror.network.load(std::memory_order_relaxed);
-    { // About: how the machine is doing
+    { // System: how the machine is doing
         auto& m = frame->machine;
         m.cores = machine.cores.load(std::memory_order_relaxed);
         for (unsigned c = 0; c < m.core_load.size(); ++c) m.core_load[c] = machine.core_load[c].load(std::memory_order_relaxed);
@@ -535,15 +577,23 @@ void RhythmerApp::draw(juce::Graphics& g) {
         m.stream_late = host.streams().underruns();
         m.plugins = machine.plugins.load(std::memory_order_relaxed);
         m.plugins_load = machine.plugins_load.load(std::memory_order_relaxed);
+        m.usb_devices = machine.usb_devices.load(std::memory_order_relaxed);
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); m.usb_device = machine.usb_device; m.usb_cards = machine.usb_cards; }
+        m.usb_card_rate = machine.usb_card_rate.load(std::memory_order_relaxed);
+        m.usb_card_in = machine.usb_card_in.load(std::memory_order_relaxed);
+        m.usb_card_out = machine.usb_card_out.load(std::memory_order_relaxed);
+        m.usb_in_peak = input_route.take_host_peak();
+        m.usb_out_peak = host_out_peak.exchange(0, std::memory_order_relaxed);
     }
     show_track_colours(frame->project); // issue 69: the colour each track shows, as this frame's project has them
     ui::use_palette(frame->ui.settings.palette); // Settings > SCREEN: the colours and the face this frame is drawn in
     ui::use_face(ui::palette().face >= 0 ? unsigned(ui::palette().face) : frame->ui.settings.font); // LCD sets its own
     ui::Paint p(g);
     g.fillAll(ui::colour::bg);
+    if (!booting && frame->ui.starting) return; // the start project not in yet: no page of the empty one (ui_state.h)
     page_spec(frame->ui.page).draw(p, *frame);
     draw_overlays(p, *frame);
-    boot.draw(g, now); // its fade out, over the app; nothing once it has ended
+    if (booting) boot.draw(g, now); // its fade out, over the app; nothing once it has ended
 }
 
 // The speaker plays while neither headphones nor line out is plugged in (and
@@ -551,14 +601,15 @@ void RhythmerApp::draw(juce::Graphics& g) {
 // did, which is often off.
 void RhythmerApp::jack(const JackEvent&, Hardware& hardware) {
     bool plugged = session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1;
-    input_route.service(hardware, plugged);
+    input_route.service(hardware, plugged, host_target);
 }
 
-// About (round 2): each core's load and the plug-ins' every half second, the card's space every five (statvfs()
+// System (round 2): each core's load and the plug-ins' every half second, the card's space every five (statvfs()
 // can wait on a slow card, so not more often, and only while the card is Rhythmer's).
 void RhythmerApp::read_machine(Hardware& hardware) {
     uint32_t now = now_ms();
-    if (!machine_at || now - machine_at >= 500) {
+    const uint32_t dt = now - machine_at;
+    if (!machine_at || dt >= 500) {
         machine_at = now ? now : 1;
         auto times = hardware.platform.cpu_times(); // the whole machine first, then each core
         unsigned cores = times.size() > 1 ? unsigned(std::min<size_t>(times.size() - 1, machine.core_load.size())) : 0;
@@ -571,6 +622,14 @@ void RhythmerApp::read_machine(Hardware& hardware) {
         machine.plugins.store(uint8_t(std::min(255u, use.loaded)), std::memory_order_relaxed);
         machine.plugins_load.store(use.load, std::memory_order_relaxed);
     }
+    // Read the USB devices only every 5 seconds, or in the case now == 0
+    if (!usb_at || now - usb_at >= 5000) {
+        usb_at = now ? now : 1;
+        auto devices = shell.context().usb_connected_devices();
+        machine.usb_devices.store(unsigned(devices.size()), std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(machine.usb_lock);
+        machine.usb_device = devices.empty() ? std::string() : devices.front();
+    }
     if (hardware.card.status().state != CardShareState::Home) { machine.card.store(false, std::memory_order_relaxed); card_at = 0; return; }
     if (card_at && now - card_at < 5000) return;
     card_at = now ? now : 1;
@@ -582,15 +641,57 @@ void RhythmerApp::read_machine(Hardware& hardware) {
     machine.card_total.store(card ? card->total_bytes : 0, std::memory_order_relaxed);
 }
 
+// The audio device on the USB-C port while it is a USB host (an FM-1, say: audio and MIDI in one device; its MIDI ports
+// come in by themselves, base's drivers/hardware_midi.cpp): it plays the mix a computer would record. Input Config's
+// USB source reads it (InputRoute::service).
+void RhythmerApp::follow_usb_host(uint32_t now) {
+    bool on = shell.context().usb_port().host();
+    if (on != host_was || (on && now - host_cards_at >= 1000)) {
+        host_was = on;
+        host_cards_at = now;
+        auto cards = on ? list_usb_host_cards() : std::vector<UsbHostCard> {};
+        bool same = cards.size() == host_cards.size();
+        for (size_t i = 0; same && i < cards.size(); ++i) same = cards[i].id == host_cards[i].id && cards[i].name == host_cards[i].name;
+        if (!same) {
+            host_cards = cards;
+            std::vector<std::string> names;
+            for (const auto& c : cards) names.push_back(c.name);
+            { std::lock_guard<std::mutex> lock(machine.usb_lock); machine.usb_cards = names; }
+            machine.usb_cards_serial.fetch_add(1, std::memory_order_release);
+        }
+    }
+    const UsbHostCard* card = nullptr;
+    if (on && !host_cards.empty()) card = &host_cards[std::min<size_t>(shell.context().usb_card_in_use(), host_cards.size() - 1)];
+    host_target = card ? "host:" + card->id : std::string();
+    std::string out_target = card && card->playback ? host_target : std::string();
+    if (out_target != host_out_target) {
+        host_out_target = out_target;
+        host_out_live.store(false, std::memory_order_release);
+        host_out.stop();
+        if (!out_target.empty()) {
+            host_out.set_device_rate(session().audio.rate.load());
+            host_out.start(out_target);
+            host_out_live.store(true, std::memory_order_release);
+        }
+    }
+    machine.usb_card_in.store(card && card->capture, std::memory_order_relaxed);
+    machine.usb_card_out.store(card && card->playback, std::memory_order_relaxed);
+    unsigned rate = host_out.rate() ? host_out.rate() : input_route.usb_state() == UsbStreamState::Running ? input_route.usb_rate() : 0;
+    machine.usb_card_rate.store(card ? rate : 0, std::memory_order_relaxed);
+}
+
 void RhythmerApp::service(Hardware& hardware) {
     keep_rest_off();
     note_dropout();
     read_machine(hardware);
-    input_route.service(hardware, session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1);
+    // Settings' USB HOST row or `rhythmer-usb-host`: the port switched here, up to a few seconds, never on the MIDI thread.
+    if (auto done = shell.context().usb_port().service()) usb_host_done.store(uint8_t(done));
+    follow_usb_host(now_ms());
+    input_route.service(hardware, session().plugged(Jack::Headphones) == 1 || session().plugged(Jack::LineOut) == 1, host_target);
     host.looper().service(); // the Looper's memory in and out, its fits (docs/LOOPER.md)
     card_access(hardware);
     if (rhythmer::app_profile().card_updates) card_update(hardware);
-    web_service(hardware);
+    if (rhythmer::app_profile().web_page) web_service(hardware);
     // The card is Rhythmer's only while the base has it home: nothing reads or writes it meanwhile.
     if (hardware.card.status().state == CardShareState::Home && !warm_card(hardware)) {
         library.service(hardware);
@@ -806,11 +907,12 @@ bool RhythmerApp::update_ready() {
         std::error_code error;
         auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
         if (!error) update_setup.script = (exe.parent_path() / "sd-update.sh").string();
-        update_setup.package = "rhythmer";
-        update_setup.app = "rhythmer";
-        update_setup.key = "/run/rhythmer-release-key.pem";
+        const auto& profile = rhythmer::app_profile();
+        update_setup.package = profile.update_package;
+        update_setup.app = profile.update_app;
+        update_setup.key = "/run/" + update_setup.package + "-release-key.pem";
         std::ofstream out(update_setup.key, std::ios::trunc);
-        out << rhythmer::release_key_pem;
+        out << (profile.release_key ? profile.release_key : rhythmer::release_key_pem);
         out.close();
         if (!out) update_setup.key.clear();
     }

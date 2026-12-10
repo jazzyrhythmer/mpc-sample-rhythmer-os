@@ -157,7 +157,7 @@ Look playing(const PadScene& s, const Heard& snd, const Look& base, unsigned pad
 Look counting(const PadScene& s, const Look& look) {
     unsigned beat = s.host.count_in();
     if (!beat || !s.count_beat_at || s.now < s.count_beat_at) return look;
-    auto sig = s.project.time_signature();
+    auto sig = s.project.time_signature(s.ui.lead_pattern); // the bars in play (issue 93)
     float bpm = std::max(s.host.tempo_now() / 10.0f, 20.0f);
     float beat_ms = 60000.0f / bpm * 4.0f / float(std::max<unsigned>(sig.unit, 1));
     float since = float(s.now - s.count_beat_at) / beat_ms;
@@ -195,6 +195,10 @@ Look note_look(const Project& project, unsigned at, unsigned degree) {
 Look keys_base(const PadScene& s, unsigned pad) {
     const auto& t = selected(s);
     if (!t.used()) return {};
+    if (t.engine == EngineKind::Plugin && s.ui.plugin_pads_on) { // issue 99: the plug-in lights its pads itself
+        const uint32_t c = s.ui.plugin_pads[pad % 16];
+        return c ? of(c, Hue::Track, 1.0f) : Look {};
+    }
     int key = pad_note(s.project, t, pad).key;
     if (drum_pads(t)) { // Drums pads: lit as a kit's, the drum hit last Full; a pad the plug-in has no voice on, dark
         if (s.ui.drum_voices.any() && !s.ui.drum_voices.at(key)) return {};
@@ -504,7 +508,7 @@ Look steps_look(const PadScene& s, unsigned pad) {
     unsigned step = unsigned(ui.steps_bar) * bar_steps + pad;
     int lane = steps_lane(selected(s));
     uint32_t loop = lane >= 0 ? p.lane_length(unsigned(lane)) : p.length; // a kit lane of its own length (roadmap P1)
-    if (step >= p.steps() && step < spare_end(s.project, p)) return track(selected_index(s), faint); // a spare step: set, it makes the pattern longer
+    if (step >= p.steps() && step < spare_end(s.project, p, selected(s).pattern)) return track(selected_index(s), faint); // a spare step: set, it makes the pattern longer
     if (step >= p.steps() || step * p.q() >= loop) return {}; // past the pattern's (or the lane's) end
     if (int(step) == ui.held_step) return white(full);
     int position = s.host.position_of(selected_index(s));
@@ -760,7 +764,7 @@ bool shift_can_act(const PadScene& s, unsigned pad) {
     bool notes = !p.empty();
     switch (pad) {
     case 1: return notes && std::max<uint32_t>(p.length / 2, 1) != p.length; // Half Seq
-    case 2: return notes && p.length * 2 <= s.project.max_length();         // Double Seq
+    case 2: return notes && p.length * 2 <= s.project.max_length(t.pattern);         // Double Seq
     case 5: case 6: case 13: return notes;                                  // Half Speed, Double Speed, Time Correct
     case 10: return s.ui.resample_pick || ((t.engine == EngineKind::Plugin || t.engine == EngineKind::Midi) && s.ui.page != PageId::Song) // Resample; AUTO SAMPLE on a plug-in or MIDI track
                     || (!s.ui.rendering && t.engine == EngineKind::Sampler && any_notes(s));

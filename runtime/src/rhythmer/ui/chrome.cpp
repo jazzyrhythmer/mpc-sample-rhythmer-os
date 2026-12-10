@@ -88,10 +88,9 @@ void soft_keys(Paint& p, const SoftKeys& keys) {
     }
     if (const auto own = app_look().soft_keys) { own(p, keys); return; } // an app's own row (ui/app_look.h)
     float column = zone::width / 3.0f;
-    // One baseline for the row: when any key has page dots, every label sits up to leave them room.
-    bool dotted = false;
-    for (auto d : keys.dots) dotted = dotted || d > 1;
-    float label_y = dotted ? zone::soft_y - 3.0f : float(zone::soft_y), mid = label_y + zone::soft_h / 2.0f;
+    // One baseline on every page: labels sit up to leave the page dots room, dots or none, so moving between a page
+    // with dots and one without moves no label (issue 120).
+    float label_y = zone::soft_y - 3.0f, mid = label_y + zone::soft_h / 2.0f;
     for (int n = 0; n < 3; ++n) {
         size_t k = size_t(n);
         bool toggle = (keys.toggles >> n) & 1, lit = (keys.lit >> n) & 1;

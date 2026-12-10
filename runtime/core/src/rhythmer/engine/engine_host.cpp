@@ -174,6 +174,8 @@ void EngineHost::use_stock_pads() {
         slot.sampler.set_stock(true);
         slot.stock_knob_io = std::make_unique<Slot::StockKnobBuffer>();
     }
+    stock_knob_sum = std::make_unique<Slot::StockKnobBuffer>();
+    stock_knob_air = std::make_unique<stock::KnobAir>();
     stock_knob_setup();
 }
 
@@ -183,6 +185,17 @@ void EngineHost::use_stock_comp() {
     stock_comp_rate = dsp::sample_rate();
     stock_comp->prepare(stock_comp_rate, stock::ColorCompressor::block);
     stock_comp_apply();
+}
+
+void EngineHost::use_stock_pad_fx() {
+    if (stock_pad) return;
+    stock_pad = std::make_unique<stock::PadFxBank>();
+    stock_pad_rate = dsp::sample_rate();
+    stock_pad->prepare(stock_pad_rate);
+}
+
+void EngineHost::stock_pad_apply(const Project::StockPadFx& values) {
+    if (stock_pad) stock_pad->set_values(values.on ? values.values : stock::PadFxBank::defaults());
 }
 
 // The project's values into the stock app's Compressor; a project without one (or its insert off) as bypassed.
@@ -195,20 +208,27 @@ void EngineHost::stock_comp_apply() {
     stock_comp->set(c);
 }
 
-// The kits' Knob FX insert as the project has it, at the device's rate now: a filter (HP, LP or BP Filter) its states
-// cleared, or Rhythmer's stand-in for the effect. None, or bypassed: its pads pass through as they are.
+// The project's Knob FX insert as the project has it, at the device's rate now: a filter (HP, LP or BP Filter) its states
+// cleared, one of its AIR effects made from the stock app's code (started again only for another effect or rate), or
+// Rhythmer's stand-in for the effect. None, or bypassed: its pads pass through as they are.
 void EngineHost::stock_knob_setup() {
+    const bool new_rate = stock_knob_rate != dsp::sample_rate();
     stock_knob_rate = dsp::sample_rate();
     const auto& k = stock_knob;
     const int type = k.on && !k.bypass ? stock_knob_filter_type(k.fx) : 0;
     const auto kind = type ? stock::kind_of_type(type) : stock::FilterKind::Off;
-    const EffectKind effect = k.on && !k.bypass && !type ? stock_knob_fx(k.fx).rhythmer : EffectKind::None;
+    const bool air = stock::KnobAir::decoded(k.fx);
+    const EffectKind effect = k.on && !k.bypass && !type && !air ? stock_knob_fx(k.fx).rhythmer : EffectKind::None;
     const int f = stock_knob_param(k.fx, 0), r = stock_knob_param(k.fx, 1); // a filter's Frequency and Resonance
     const float cutoff = stock_knob_cutoff(k.fx, f >= 0 ? k.values[size_t(f)] : 1.0f), res = stock_knob_res(k.fx, r >= 0 ? k.values[size_t(r)] : 0.0f);
-    for (auto& slot : slots) {
-        if (!slot.stock_knob_io) continue;
-        slot.stock_knob.start(kind, cutoff, res, stock_knob_rate, true);
-        if (slot.stock_knob_effect.kind() != effect) slot.stock_knob_effect.set_kind(effect, pool);
+    if (!stock_knob_sum) return;
+    stock_knob_filter.start(kind, cutoff, res, stock_knob_rate, true);
+    if (stock_knob_effect.kind() != effect) stock_knob_effect.set_kind(effect, pool);
+    if (new_rate || stock_knob_air->effect() != (air ? k.fx : ~0u)) {
+        if (new_rate) stock_knob_air->prepare(stock_knob_rate);
+        stock_knob_air->start(k.fx, k.values.data(), stock_knob_fx(k.fx).count);
+        // it runs from the start, as the stock app's always runs: its glides and heads settle before a pad plays
+        stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
     }
     stock_knob_apply();
 }
@@ -218,11 +238,54 @@ void EngineHost::stock_knob_apply() {
     const auto params = stock_knob_rhythmer(k.fx, k.values);
     const int f = stock_knob_param(k.fx, 0), r = stock_knob_param(k.fx, 1);
     const float cutoff = stock_knob_cutoff(k.fx, f >= 0 ? k.values[size_t(f)] : 1.0f), res = stock_knob_res(k.fx, r >= 0 ? k.values[size_t(r)] : 0.0f);
-    for (auto& slot : slots) {
-        if (!slot.stock_knob_io) continue;
-        slot.stock_knob.aim(cutoff, res);
-        if (slot.stock_knob_effect.kind() != EffectKind::None) slot.stock_knob_effect.set_params(params);
+    if (!stock_knob_sum) return;
+    stock_knob_filter.aim(cutoff, res);
+    if (stock_knob_effect.kind() != EffectKind::None) stock_knob_effect.set_params(params);
+    if (stock_knob_air->effect() == k.fx)
+        for (unsigned n = 0; n < stock_knob_fx(k.fx).count && n < k.values.size(); ++n) stock_knob_air->set(n, k.values[n]);
+}
+
+// The insert over the block: the kits' pads that go into it (each kit's own buffer, filled on the render workers)
+// summed in track order, then through it; the result waits in stock_knob_sum for the first kit track's chain. The
+// filter runs every block; Rhythmer's stand-in rests while it hears silence; the AIR effect runs while its pads play
+// and for ten seconds after (and after it starts), a delay or reverb also while its echoes still sound.
+void EngineHost::stock_knob_run(unsigned frames) {
+    stock_knob_home = -1;
+    if (!stock_knob_sum) return;
+    auto& io = *stock_knob_sum;
+    bool fed = false;
+    for (unsigned t = 0; t < track_count; ++t) {
+        auto& slot = slots[t];
+        if (!slot.stock_knob_io || slot.engine != &slot.sampler) continue;
+        auto& in = *slot.stock_knob_io;
+        if (stock_knob_home < 0) {
+            stock_knob_home = int(t);
+            std::copy(in.l, in.l + frames, io.l); std::copy(in.r, in.r + frames, io.r);
+        } else {
+            for (unsigned f = 0; f < frames; ++f) { io.l[f] += in.l[f]; io.r[f] += in.r[f]; }
+        }
+        std::fill(in.l, in.l + frames, 0.0f); std::fill(in.r, in.r + frames, 0.0f);
+        fed |= slot.stock_knob_fed;
+        slot.stock_knob_fed = false;
     }
+    if (stock_knob_home < 0) return;
+    if (stock_knob_effect.kind() != EffectKind::None) {
+        if (fed) stock_knob_effect.process(io.l, io.r, frames);
+        else stock_knob_effect.process_silent(io.l, io.r, frames);
+    }
+    if (stock_knob.on && !stock_knob.bypass && stock_knob_air->effect() == stock_knob.fx) {
+        if (fed || stock_knob_air->ringing()) stock_knob_tail = uint32_t(10.0f * stock_knob_rate);
+        if (stock_knob_tail) {
+            stock_knob_air->tempo(double(tempo) / 10.0);
+            if (stock_knob_playing) stock_knob_air->position(double(stock_knob_tick) / double(ticks_per_quarter));
+            stock_knob_air->process(io.l, io.r, frames);
+            stock_knob_tail = stock_knob_tail > frames ? stock_knob_tail - frames : 0;
+        }
+    }
+    // A card VST2 effect (phase 9): the rack's plug-in for its entry, every block, as the stock app runs it.
+    if (stock_knob.on && !stock_knob.bypass && stock_knob.vst2())
+        if (PluginRunner* plugin = runner_of(stock_knob.plugin)) plugin->render(io.l, io.r, frames);
+    for (unsigned f = 0; f < frames; ++f) stock_knob_filter.process(io.l[f], io.r[f]);
 }
 
 void EngineHost::load_state(const Project& project, bool keep_loops) {
@@ -278,10 +341,12 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     if (stock_pads) stock_knob_setup();
     stock_comp_values = project.stock_comp;
     stock_comp_apply();
+    stock_pad_apply(project.stock_pad_fx);
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
     seq_tempo = project.seq_tempo; pattern_tempo = project.pattern_tempo;
-    bar = project.bar_ticks(); beat = project.beat_ticks();
+    base_bar = bar = project.bar_ticks(); base_beat = beat = project.beat_ticks(); bar_origin = 0;
+    pattern_signature = project.pattern_signature;
     for (unsigned t = 0; t < track_count; ++t) load_track(t, project.tracks[t]);
     for (unsigned t = 0; t < track_count; ++t) slots[t].sampler.set_keyed_root(keyed_root(project, project.tracks[t]));
     for (unsigned l = 0; l < loop_tracks; ++l) { // the Looper's tracks
@@ -317,7 +382,22 @@ void EngineHost::set_audio_format(double frames_a_second, uint64_t latency_frame
     format_serial.fetch_add(1, std::memory_order_release);
 }
 
+// Issue 93: under BPM per pattern the lead pattern's own time signature, else the project's; the Song counts in the
+// project's. Its bars count from here (the lead pattern's launch, on a bar line of the one before).
+void EngineHost::follow_signature() {
+    unsigned b = base_bar, q = base_beat;
+    const unsigned own = pattern_signature[lead % pattern_count];
+    if (seq_tempo && own && !song_mode) {
+        const auto sig = time_signatures[(own - 1) % time_signature_count];
+        b = bar_ticks_of(sig); q = ticks_per_quarter * 4 / sig.unit;
+    }
+    if (b == bar && q == beat) return;
+    bar_origin = tick_now; // playing: the launch's tick, a bar line of the signature before; stopped: where Play starts
+    bar = std::max(b, 1u); beat = std::max(q, 1u);
+}
+
 void EngineHost::follow_tempo() {
+    follow_signature();
     unsigned own = pattern_tempo[lead % pattern_count];
     // MIDI clock in leads; then the song's tempo lane while the song plays (roadmap P5); then BPM per pattern.
     uint16_t now = uint16_t(ext_on && ext_tempo ? ext_tempo : song_mode && lane_tempo ? lane_tempo : !song_mode && pattern_lane ? pattern_lane
@@ -788,7 +868,7 @@ void EngineHost::apply(const Command& c) {
     case Type::SongPunchCount: song.punch_count = uint16_t(std::clamp<int>(c.value, 0, song_punches)); break;
     case Type::SongRecord: song_recording = c.value != 0; break;
     case Type::PunchOn: {
-        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), std::clamp<int>(c.value, 0, 100) / 100.0f,
+        PendingPunch p {true, c.track, PunchKind((c.index & 0xff) % punch_count), punch_depth_of(c.value),
                         unsigned(c.pattern & 3), unsigned((c.pattern >> 4) & 3) % 3};
         unsigned s = c.position ? (c.position - 1) % live_slots : 0;
         live_punch = true;
@@ -809,8 +889,8 @@ void EngineHost::apply(const Command& c) {
     case Type::PunchDepth:
         for (unsigned s = 0; s < live_slots; ++s) {
             if (c.position && (c.position - 1) % live_slots != s) continue; // 0: every slot (K1 depth)
-            live[s].punch.set_depth(std::clamp<int>(c.value, 0, 100) / 100.0f);
-            live[s].pending.depth = std::clamp<int>(c.value, 0, 100) / 100.0f;
+            live[s].punch.set_depth(punch_depth_of(c.value));
+            live[s].pending.depth = punch_depth_of(c.value);
         }
         break;
     case Type::PunchParam: {
@@ -926,6 +1006,13 @@ void EngineHost::apply(const Command& c) {
         break; // another source starts the ring again (its key)
     }
     case Type::RecallMix: recall_mix.store(c.value != 0, std::memory_order_relaxed); break;
+    case Type::StockPadFxValue:
+        if (stock_pad && c.index < 16 && c.pattern < 3) {
+            float v;
+            std::memcpy(&v, &c.position, sizeof v);
+            if (v >= 0 && v <= 1) stock_pad->set_value(c.index, c.pattern, v);
+        }
+        break;
     case Type::RecordAutoEnd: auto_quiet = c.position; auto_silence_db = float(c.value); break;
     case Type::RecordGain: record_gain = std::pow(10.0f, std::clamp<int>(c.value, -24, 24) / 20.0f); break;
     case Type::RecordNow: take.start_now(); break;
@@ -1105,8 +1192,7 @@ void EngineHost::apply(const Command& c) {
         if (c.index == Command::SubLevel) { sub.level = int16_t(std::clamp<int>(c.value, 0, 127)); sub.gain = level_gain(sub.level); }
         else if (c.index == Command::SubPan) {
             sub.pan = int16_t(std::clamp<int>(c.value, -50, 50));
-            float angle = (sub.pan + 50) / 100.0f * dsp::pi / 2;
-            sub.pan_left = std::cos(angle); sub.pan_right = std::sin(angle);
+            pan_sides(sub.pan, sub.pan_left, sub.pan_right);
         } else if (c.index == Command::SubMute) sub.mute = c.value != 0;
         else if (c.index == Command::SubSolo) { sub.solo = c.value != 0; midi_silenced(); }
         else if (c.index >= Command::SubSend0 && c.index < Command::SubSend0 + bus_count)
@@ -1183,15 +1269,19 @@ void EngineHost::apply(const Command& c) {
         }
         break;
     case Type::Pattern:
-        if (c.value < 0) { // off (sequence links): the track stops on the next bar (stopped: from the next Play)
+        if (c.value < 0) { // off (sequence links): the track stops on its bar (LaunchAt; stopped: from the next Play)
             if (song_mode) break;
             slot.queued = 255;
-            if (running) slot.off_queued = true;
+            if (running) { slot.off_queued = true; slot.launch_when = c.pattern; slot.launch_at = launch_tick(c.track % track_count, c.pattern, tick_now); }
             else slot.off = true;
             break;
         }
         slot.off_queued = false;
-        if (running && !song_mode) slot.queued = uint8_t(c.value % pattern_count);
+        if (running && !song_mode) { // on its bar (LaunchAt), worked out from the pattern playing now
+            slot.queued = uint8_t(c.value % pattern_count);
+            slot.launch_when = c.pattern;
+            slot.launch_at = launch_tick(c.track % track_count, c.pattern, tick_now);
+        }
         else if (!song_mode) { slot.set_pattern(uint8_t(c.value % pattern_count)); slot.queued = 255; slot.off = false; lead = slot.pattern; follow_tempo(); }
         patterns_now[c.track % track_count].store(slot.pattern, std::memory_order_relaxed);
         if (!running && slot.kind == EngineKind::Midi) midi_program(c.track % track_count, frame_now, false); // roadmap P4: its own program
@@ -1228,7 +1318,10 @@ void EngineHost::apply(const Command& c) {
         follow_lane();
         break;
     case Type::SceneTempo: // roadmap P5: on the bar the scene's patterns launch on; stopped, at once
-        if (running && !song_mode) scene_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000));
+        if (running && !song_mode) {
+            scene_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000));
+            scene_when = c.pattern; scene_at = launch_tick(0, c.pattern, tick_now);
+        }
         else { global_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000)); scene_tempo = 0; follow_tempo(); }
         break;
     case Type::SceneMutes: { // the mutes a scene keeps: on the bar its patterns launch on; stopped, at once
@@ -1236,6 +1329,7 @@ void EngineHost::apply(const Command& c) {
         scene_mute_set = uint16_t(scene_mute_set | tracks);
         scene_mute_on = uint16_t((scene_mute_on & ~tracks) | (uint16_t(c.value) & tracks));
         if (!running || song_mode) scene_mutes_now();
+        else { scene_when = c.pattern; scene_at = launch_tick(0, c.pattern, tick_now); }
         break;
     }
     case Type::Play:
@@ -1250,6 +1344,7 @@ void EngineHost::apply(const Command& c) {
         arp_ticks = 0; until_arp = 0; // the repeats line up with the bar, so their swing falls with the sequencer's
         arp_origin = tick_now;         // and Seq Record writes each where it fell (roadmap P1)
         song_mode = c.value == 1; song_bar_now = c.index;
+        bar_origin = 0; follow_signature(); // issue 93: the bars in play (the lead pattern's, the Song's)
         count_left = c.track == 1 ? bar : 0;
         count_beat.store(count_left ? 1 : 0, std::memory_order_relaxed);
         count_rest.store(count_left, std::memory_order_relaxed);
@@ -1290,9 +1385,11 @@ void EngineHost::apply(const Command& c) {
         count_left = 0; count_beat.store(0, std::memory_order_relaxed); count_rest.store(0, std::memory_order_relaxed);
         drop_punches(); // the song's, and the patterns' (pad-fx C)
         song_mode = false;
+        follow_signature(); // issue 93: out of the Song, the lead pattern's again
         in_song.store(false, std::memory_order_relaxed);
         if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, still waiting for its bar: with its patterns, below
         scene_mutes_now(); // and its mutes
+        scene_at = 0;
         mutes_due(); // issue 40: and the hand's still waiting for their beat or bar
         pattern_lane = 0; // a pattern's own tempo changes with it
         follow_lane(); // roadmap P5: the project's tempo again
@@ -1327,7 +1424,12 @@ void EngineHost::apply(const Command& c) {
         follow_tempo();
         break;
     case Type::Signature:
-        beat = std::max<unsigned>(c.index, 1); bar = std::max<unsigned>(uint16_t(c.value), beat);
+        base_beat = std::max<unsigned>(c.index, 1); base_bar = std::max<unsigned>(uint16_t(c.value), base_beat);
+        follow_signature();
+        break;
+    case Type::PatternSignature: // issue 93
+        pattern_signature[c.index % pattern_count] = uint8_t(std::clamp<int>(c.value, 0, int(time_signature_count)));
+        follow_signature();
         break;
     case Type::Locate:
         if (!running || song_mode) break;
@@ -1339,6 +1441,7 @@ void EngineHost::apply(const Command& c) {
         for (auto& s : slots) { s.set_start(0); for (auto& skip : s.skips) skip.key = -1; }
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t);    // pad-fx C: a kept punch the new place is not in lets go
         for (unsigned t = 0; t < track_count; ++t) plan_follow(t); // roadmap P5: counted from the patterns' top again
+        relaunch_waits();
         tick_count.store(tick_now, std::memory_order_relaxed);
         break;
     case Type::Recorded: {
@@ -1361,6 +1464,7 @@ void EngineHost::apply(const Command& c) {
                 if (s.sampler.pad_muted(pad)) s.sampler.set_pad_mute(pad, true);
         midi_silenced();
         break;
+    case Type::SliceFade: SamplerEngine::set_slice_fade(unsigned(std::max<int>(1, c.value))); break;
     case Type::TrackSpeed: speeds_now[c.track % track_count].store(uint8_t(std::clamp<int>(c.value, 0, int(speed_count) - 1)), std::memory_order_relaxed); break;
     case Type::TrackDirection: directions_now[c.track % track_count].store(uint8_t(direction_of(unsigned(std::max<int>(0, c.value)))), std::memory_order_relaxed); break;
     case Type::AudioRegions: // freeze plan F3
@@ -2198,9 +2302,25 @@ void EngineHost::reseed_ramps(unsigned t, Slot& slot, const Pattern& pattern, ui
 }
 
 void EngineHost::set_level(Slot& slot, int level) { slot.gain = level_gain(level); }
-void EngineHost::set_pan(Slot& slot, int pan) {
+void EngineHost::set_pan(Slot& slot, int pan) { pan_sides(pan, slot.pan_left, slot.pan_right); }
+
+// Rhythmer's pan: cos and sin of the pan's quarter turn (pan_balance makes the centre about unity). The stock app's
+// (use_stock_output()): a balance, the near side 1 and the far side 2 (0.5 - |p - 0.5|) of p 0..1, the centre 1 exactly.
+void EngineHost::pan_sides(int pan, float& left, float& right) const {
+    if (stock_output) {
+        const float p = float(std::clamp<int>(pan, -50, 50) + 50) / 100.0f;
+        left = p <= 0.5f ? 1.0f : 2.0f * (1.0f - p);
+        right = p >= 0.5f ? 1.0f : 2.0f * p;
+        return;
+    }
     float angle = (std::clamp<int>(pan, -50, 50) + 50) / 100.0f * dsp::pi / 2;
-    slot.pan_left = std::cos(angle); slot.pan_right = std::sin(angle);
+    left = std::cos(angle); right = std::sin(angle);
+}
+
+void EngineHost::use_stock_output() {
+    stock_output = true;
+    for (auto& slot : slots) set_pan(slot, slot.mix_pan);
+    for (auto& sub : submixes) pan_sides(sub.pan, sub.pan_left, sub.pan_right);
 }
 
 // Roadmap P4: Motion on the mix. The track's strip eases there as a turned knob does (Ease); the master's chain and
@@ -2355,12 +2475,11 @@ void EngineHost::bar_start() {
     if (!song_mode) {
         for (unsigned t = 0; t < track_count; ++t) {
             auto& slot = slots[t];
-            if (slot.off_queued) { slot.off_queued = false; slot.off = true; stop_track(t); continue; } // off (sequence links)
-            if (slot.queued == 255) continue;
-            if (stock_launch && running && patterns[t][slot.pattern]) { // the stock app's: when the sequence playing ends
-                const uint32_t length = std::max<uint32_t>(patterns[t][slot.pattern]->length, 1);
-                if ((tick_now - slot.start) % length) continue;
+            if (slot.off_queued) { // off (sequence links), on its bar
+                if (tick_now >= slot.launch_at) { slot.off_queued = false; slot.off = true; stop_track(t); }
+                continue;
             }
+            if (slot.queued == 255 || !launch_due(t, tick_now)) continue;
             // A MIDI track that read this launch ahead (play_ahead()) sent these already, ahead of the notes it sent.
             const bool sent = slot.kind == EngineKind::Midi && slot.ahead_bar == tick_now && slot.ahead_queued == slot.queued;
             if (slot.kind == EngineKind::Midi && slot.queued != slot.pattern && !sent) midi_all_off(t, early_frame(t)); // the old pattern's notes end
@@ -2373,8 +2492,10 @@ void EngineHost::bar_start() {
             if (slot.silent) { slot.silent = false; stopped_now.fetch_and(~(1u << t), std::memory_order_relaxed); } // after a STOP (roadmap P5)
             plan_follow(t);
         }
-        if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, with its patterns
-        scene_mutes_now(); // and its mutes
+        if (tick_now >= scene_at) { // roadmap P5: a scene's tempo and mutes, with its patterns
+            if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; }
+            scene_mutes_now();
+        }
         follow_tempo(); // BPM per pattern: the one launched last leads
         return;
     }
@@ -2384,6 +2505,7 @@ void EngineHost::bar_start() {
     // The end of the song; played from past the loop's end (issue 60), the loop never comes round: it ends too.
     if ((rendering || !song.looping() || song_bar_now > song.loop_end) && !song_recording && song_bar_now >= std::max(song.length(), 1u)) {
         running = false;
+        bar_now.store(song_bar_now, std::memory_order_relaxed); // the song's end: the playhead stays on its last bar line
         if (rendering && stock_song_tail) render_out.tail_for(uint32_t(uint64_t(stock_song_tail) * render_out.rate() / uint32_t(dsp::model_rate)), block_at);
         else if (rendering) render_out.tail(); // on until the mix falls silent
         for (auto& s : slots) { for (auto& off : s.offs) if (off.key >= 0) { engine_note_off(s, off.key); off.key = -1; } s.held = {}; }
@@ -2391,6 +2513,47 @@ void EngineHost::bar_start() {
         return;
     }
     clips_at_bar(false);
+}
+
+uint32_t EngineHost::pattern_end(unsigned t, uint32_t now) const {
+    const auto& slot = slots[t % track_count];
+    const Pattern* pattern = patterns[t % track_count][slot.pattern];
+    if (!running || song_mode || slot.silent || slot.off || !pattern || pattern->empty()) return 0;
+    return pass_end_bar(now, slot.start, pattern->length, bar);
+}
+
+uint32_t EngineHost::sequence_end(uint32_t now) const {
+    uint32_t longest = 0, at = 0;
+    for (unsigned t = 0; t < track_count; ++t) {
+        const uint32_t end = pattern_end(t, now);
+        if (!end) continue;
+        const uint32_t length = patterns[t][slots[t].pattern]->length;
+        if (length > longest || (length == longest && end > at)) { longest = length; at = end; }
+    }
+    return at;
+}
+
+uint32_t EngineHost::launch_tick(unsigned t, uint8_t when, uint32_t now) const {
+    if (stock_launch) return 0; // the stock app's: launch_due() asks each track's own pattern at each bar line
+    switch (LaunchAt(when)) {
+    case LaunchAt::PatternEnd: return pattern_end(t, now);
+    case LaunchAt::SequenceEnd: return sequence_end(now);
+    default: return 0;
+    }
+}
+
+bool EngineHost::launch_due(unsigned t, uint32_t tick) const {
+    const auto& slot = slots[t % track_count];
+    const Pattern* pattern = patterns[t % track_count][slot.pattern];
+    if (stock_launch && running && pattern) return (tick - slot.start) % std::max<uint32_t>(pattern->length, 1) == 0;
+    return tick >= slot.launch_at;
+}
+
+// From a tick on: a pattern on its top at the new place has its pass still to play, not one just ended.
+void EngineHost::relaunch_waits() {
+    for (unsigned t = 0; t < track_count; ++t)
+        if (slots[t].queued != 255 || slots[t].off_queued) slots[t].launch_at = launch_tick(t, slots[t].launch_when, tick_now + 1);
+    if (scene_tempo || scene_mute_set) scene_at = launch_tick(0, scene_when, tick_now + 1);
 }
 
 // A follow action's STOP, or off (sequence links): what the track holds lets go, and its pattern is silent until a
@@ -2538,6 +2701,7 @@ void EngineHost::mtc_place(double seconds) {
         tick_now = at;
         for (auto& s : slots) s.set_start(0);
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t); // pad-fx C: as Locate
+        relaunch_waits();
     }
     tick_count.store(tick_now, std::memory_order_relaxed);
     restart_ahead();
@@ -3098,7 +3262,17 @@ void EngineHost::start_live(unsigned s, const PendingPunch& p) {
 // crossfade into what came before its slice, and the tape kinds read behind their start.
 void EngineHost::run_live(uint8_t target, float* left, float* right, unsigned frames) {
     for (auto& k : kept) if (k.target == target) k.punch.process(left, right, frames); // pad-fx C: the pattern's, first
-    for (auto& l : live) if (l.target == target) l.punch.process(left, right, frames);
+    for (auto& l : live) if (l.target == target && !stock_pad_kind(l.punch.kind_now())) l.punch.process(left, right, frames);
+    if (stock_pad && target == 255) { // use_stock_pad_fx(): the stock app's, each at its slot's depth while held
+        if (dsp::sample_rate() != stock_pad_rate) { stock_pad_rate = dsp::sample_rate(); stock_pad->prepare(stock_pad_rate); }
+        stock_pad->set_tempo(float(tempo) / 10.0f);
+        std::array<float, stock::PadFxBank::count> amount {};
+        for (auto& l : live)
+            if (l.target == 255 && l.punch.on() && stock_pad_kind(l.punch.kind_now()))
+                amount[unsigned(l.punch.kind_now()) - punch_mpc_first] = l.punch.depth_now();
+        for (unsigned fx = 0; fx < stock::PadFxBank::count; ++fx) stock_pad->set_amount(fx, amount[fx]);
+        stock_pad->process(left, right, frames);
+    }
 }
 
 void EngineHost::start_flex() {
@@ -3343,14 +3517,14 @@ void EngineHost::tick() {
     // The metronome: every beat while playing, higher on the bar.
     if (click && tick_now % beat == 0) {
         click_env = 1; click_phase = 0; click_wait = pdc.total; // as late as what it counts (roadmap P4)
-        click_step = (tick_now % bar == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
-        click_accent = tick_now % bar == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
+        click_step = (bar_phase() == 0 ? 1568.0f : 1046.0f) / dsp::sample_rate();
+        click_accent = bar_phase() == 0 ? 1.0f : 0.6f; click_pulse = stock_click ? unsigned(std::lround(dsp::sample_rate() / 1000.0)) : 0;
         if (stock_click) click_wait += block_at; // on its tick's frame, not the block's first
         click_fall = std::pow(0.9985f, dsp::model_rate / dsp::sample_rate());
     }
     // A pattern render ends after its ticks, on the frame.
     if (!bounce_song && render_out.running() && tick_now >= bounce_ticks) render_out.finish(block_at);
-    if (tick_now % bar == 0) { freeze_at_bar(); bar_start(); } // freeze plan F2b: a frozen track switches on a bar line
+    if (bar_phase() == 0) { freeze_at_bar(); bar_start(); } // freeze plan F2b: a frozen track switches on a bar line
     if (!running) return;
     // Issue 40: mutes and solos pressed while playing with Rec quantize on, on their step, before this tick's notes. A
     // transport that jumped back (a loop, a locate) more than a step before it: now.
@@ -3385,6 +3559,7 @@ void EngineHost::tick() {
         Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed)); // published as written (its pattern plays scaled)
         const uint32_t heard = directed(t, pattern, at, end, base, pass).from; // the step it plays, backward or shuffled
         positions_now[t].store(int(uint64_t(heard) * sp.num / sp.den), std::memory_order_relaxed);
+        starts_now[t].store(slot.start, std::memory_order_relaxed);
         if (!pattern.punches.empty()) play_pattern_punches(t, pattern, at, end); // pad-fx C: punches kept with it
         passes_now[t].store(pass, std::memory_order_relaxed);
         if (at == 0 && int(t) == cue_track) { take.go(block_at); cue_track = -1; } // Rec length Seq: the take starts with the pattern
@@ -3481,16 +3656,19 @@ void EngineHost::play_ahead(unsigned t, Slot& slot, bool seq) {
         slot.ahead_start = slot.start; slot.ahead_pattern = slot.pattern; slot.ahead_next = tick_now;
     }
     slot.ahead_bar = slot.ahead_bar != UINT32_MAX && slot.ahead_bar <= tick_now ? UINT32_MAX : slot.ahead_bar;
-    const uint32_t next_bar = (tick_now / bar + 1) * bar;
+    const uint32_t next_bar = tick_now - bar_phase() + bar;
     uint32_t last = tick_now + lead;
-    if (song_mode || slot.chained || slot.off_queued || (scene_mute_set >> t & 1)) last = std::min(last, next_bar - 1); // off, or a scene's mute: nothing past its bar
+    // A launch, an off or a scene's mute waiting for a later bar line (Launch at the end): the pattern plays on past this one.
+    const bool launches = slot.queued != 255 && launch_due(t, next_bar);
+    const bool stops = slot.off_queued && next_bar >= slot.launch_at, muted = (scene_mute_set >> t & 1) && next_bar >= scene_at;
+    if (song_mode || slot.chained || stops || muted) last = std::min(last, next_bar - 1); // off, or a scene's mute: nothing past its bar
     if (slot.follow_do && slot.follow_at > tick_now) last = std::min(last, slot.follow_at - 1);
     // From where the read-ahead got to (the ticks before it were read already), the frames from this tick to it
     // counted at once and carried as they are, rounded once each tick.
     uint32_t tk = std::max(tick_now, slot.ahead_next);
     double to = tk > last ? 0.0 : ticks_frames(tick_now, tk);
     for (; tk <= last; to += tick_samples(tk), ++tk) {
-        const bool queued = tk >= next_bar && slot.queued != 255;
+        const bool queued = tk >= next_bar && launches;
         const int64_t shift = int64_t(std::lround(to)) - early;
         if (queued && slot.ahead_bar != next_bar) { // the launch's: the old pattern's notes end, the new one's program
             slot.ahead_bar = next_bar; slot.ahead_queued = slot.queued;
@@ -3538,9 +3716,11 @@ void EngineHost::knob_command(const Command& c) {
     case 1: knob.set_param(c.pattern, c.value); knob_in.set_param(c.pattern, c.value); break;
     case 2: knob_heard = c.value & 1; knob_rec = (c.value & 2) != 0; break;
     case 3: knob_tracks = uint16_t(c.position); break;
-    case 5: // the stock app's Knob FX insert (use_stock_pads()): its effect, `position` 1 on, 2 bypassed; its values reset
+    case 5: // the stock app's Knob FX insert (use_stock_pads()): its effect, `position` 1 on, 2 bypassed, bits 8-15 a
+            // card VST2 effect's plug-in entry (phase 9); its values reset
         stock_knob.on = c.position & 1; stock_knob.bypass = (c.position & 2) != 0;
-        if (c.value >= 0 && unsigned(c.value) < stock_knob_fx_count && stock_knob.fx != unsigned(c.value)) {
+        stock_knob.plugin = uint8_t(c.position >> 8);
+        if (c.value >= 0 && c.value < 256 && stock_knob.fx != unsigned(c.value)) {
             stock_knob.fx = uint8_t(c.value);
             stock_knob.values = stock_knob_defaults(stock_knob.fx);
         }
@@ -3715,8 +3895,14 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     cut_count = 0;
     block_frames = frames;
     unsigned done = 0;
+    bool knob_placed = false;
     while (done < frames) {
         if (next_command <= done) next_command = take_commands(done, frames);
+        if (!knob_placed) { // the Knob FX insert's playhead (Pumper), as the stock app gives it: the tick the block's first
+            knob_placed = true; // frame is in (tick_now is the next to play, until_tick frames on), Play on this frame
+            stock_knob_playing = running && !count_left; // included; not during a count-in
+            stock_knob_tick = until_tick > 0 && tick_now ? tick_now - 1 : tick_now;
+        }
         unsigned n = std::min(frames, next_command) - done;
         bool held = false; // following MIDI clock in: the next tick waits for its pulse
         if (running) {
@@ -3843,9 +4029,30 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     for (unsigned i = 0; i < active; ++i) {
         auto& slot = slots[sounding_tracks[i]];
         // The pan balances the engine's stereo picture, unity at the centre (a mono engine comes in centred).
-        slot.mix_l.aim(slot.gain * slot.pan_left * pan_balance, frames, snap_mix);
-        slot.mix_r.aim(slot.gain * slot.pan_right * pan_balance, frames, snap_mix);
+        slot.mix_l.aim(slot.gain * slot.pan_left * pan_scale(), frames, snap_mix);
+        slot.mix_r.aim(slot.gain * slot.pan_right * pan_scale(), frames, snap_mix);
     }
+    // One dispatch a block renders each engine in its track's job, after the stock Knob FX insert has run: the kits
+    // whose pads go into it play their block first, so the insert hears this block's pads, not the last block's.
+    std::array<bool, track_count> played_first {};
+    if (whole && stock_knob_sum) {
+        std::array<uint8_t, track_count> kits {};
+        unsigned kit_count = 0;
+        for (unsigned i = 0; i < active; ++i) {
+            auto& slot = slots[sounding_tracks[i]];
+            if (slot.stock_knob_io && slot.engine == &slot.sampler) kits[kit_count++] = sounding_tracks[i];
+        }
+        auto kit_job = [&](unsigned i) {
+            unsigned t = kits[i];
+            auto t0 = std::chrono::steady_clock::now();
+            play_calls(t, slots[t], frames);
+            played_first[t] = true;
+            track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        };
+        if (parallel && kit_count > 1) workers.run(kit_count, kit_job, true);
+        else for (unsigned i = 0; i < kit_count; ++i) kit_job(i);
+    }
+    stock_knob_run(frames);
     auto chain_of = [&](unsigned t) {
         auto& slot = slots[t];
         auto t0 = std::chrono::steady_clock::now();
@@ -3862,7 +4069,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         // The mixer (docs/MIXER_PLAN.md): the engine as it plays into the track's chain, then its strip, its punches
         // and Pad FX, and last its level and pan. A stereo engine as it is; a mono one centred, as set_pan() centres it.
         if (!asleep && !slot.engine->stereo())
-            for (unsigned f = 0; f < frames; ++f) slot.left[f] = slot.right[f] = slot.buffer[f] * pan_centre;
+            for (unsigned f = 0; f < frames; ++f) slot.left[f] = slot.right[f] = slot.buffer[f] * (stock_output ? 1.0f : pan_centre);
         float awake_peak = 0; // what the engine (and at Post FX its chain) plays, for when it may sleep
         auto peak_of = [&] { for (unsigned f = 0; f < frames; ++f) awake_peak = std::max({awake_peak, std::fabs(slot.left[f]), std::fabs(slot.right[f])}); };
         if (frozen && !asleep && !post) peak_of();
@@ -3870,19 +4077,9 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
             const float u = slot.engine->stereo() ? 1.0f : pan_centre;
             for (unsigned f = 0; f < frames; ++f) { slot.left[f] += slot.print_l[f] * u; slot.right[f] += slot.print_r[f] * u; }
         }
-        if (slot.stock_knob_io && slot.engine == &slot.sampler) { // the stock app's Knob FX insert: its pads, through it, join the kit
-            auto& io = *slot.stock_knob_io;
-            if (slot.stock_knob_effect.kind() != EffectKind::None) { // Rhythmer's stand-in; resting while it hears silence
-                if (slot.stock_knob_fed) slot.stock_knob_effect.process(io.l, io.r, frames);
-                else slot.stock_knob_effect.process_silent(io.l, io.r, frames);
-            }
-            slot.stock_knob_fed = false;
-            for (unsigned f = 0; f < frames; ++f) {
-                float l = io.l[f], r = io.r[f];
-                slot.stock_knob.process(l, r);
-                slot.left[f] += l; slot.right[f] += r;
-            }
-            std::fill(io.l, io.l + frames, 0.0f); std::fill(io.r, io.r + frames, 0.0f);
+        if (int(t) == stock_knob_home) { // the stock app's Knob FX insert (stock_knob_run()): every kit's pads through it
+            const auto& io = *stock_knob_sum;
+            for (unsigned f = 0; f < frames; ++f) { slot.left[f] += io.l[f]; slot.right[f] += io.r[f]; }
         }
         if (!(asleep && post)) run_chain(t, slot.left, slot.right, frames);
         if (frozen && !asleep && post) peak_of();
@@ -3927,9 +4124,11 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     // One dispatch a block: each track's engine over the whole block, its calls at their frames, then its chain.
     auto track_job = [&](unsigned i) {
         unsigned t = sounding_tracks[i];
-        auto t0 = std::chrono::steady_clock::now();
-        play_calls(t, slots[t], frames);
-        track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        if (!played_first[t]) {
+            auto t0 = std::chrono::steady_clock::now();
+            play_calls(t, slots[t], frames);
+            track_ns[t] += uint32_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+        }
         chain_job(i);
     };
     // The Looper beside them, one more job of the same run (roadmap P2): first when it took longer than the tracks'
@@ -4306,7 +4505,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         peaks(0);
         stock_comp->process(master_l, master_r, frames);
         peaks(2);
-        comp_meter[4].store(stock_comp->gain_now(), std::memory_order_relaxed);
+        comp_meter[4].store(stock_comp->gain_last(), std::memory_order_relaxed);
     } else {
         comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
     }
@@ -4384,6 +4583,9 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         for (unsigned n = 0; n < 2 * StemRing::stem_count; ++n)
             for (unsigned f = 0; f < frames; ++f) live_stems[size_t(n) * block + f] *= park_gain.at(f);
     float peak = 0, out_l = meter_from(out_levels[0]), out_r = meter_from(out_levels[1]);
+    // The converter's clamp: 0.999; the stock app's output (use_stock_output()) goes to full scale, the largest float
+    // under 1 (x 2^31 still fits an int32).
+    const float top = stock_output ? 0x1.fffffep-1f : 0.999f;
     for (unsigned f = 0; f < frames; ++f) {
         if (click_wait) --click_wait;
         else if (stock_click) { // the stock app's: a millisecond's pulse, 0.6 off the bar's first beat, its level as Volume's dB (40 log10 v + 6)
@@ -4402,13 +4604,16 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         out_l = std::max(std::fabs(master_l[f]), out_l * meter_fall); // the mix, for the meters
         out_r = std::max(std::fabs(master_r[f]), out_r * meter_fall);
         float park = park_fading ? park_gain.at(f) : 1.0f, v = panic_latched ? 0.0f : volume_now.at(f) * park;
-        float left = dsp::master_clip(master_l[f] * v), right = dsp::master_clip(master_r[f] * v);
+        float left = master_l[f] * v, right = master_r[f] * v;
+        if (!stock_output) { left = dsp::master_clip(left); right = dsp::master_clip(right); }
         peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
-        out[2 * f] = int32_t(std::clamp(left, -0.999f, 0.999f) * 2147483647.0f);
-        out[2 * f + 1] = int32_t(std::clamp(right, -0.999f, 0.999f) * 2147483647.0f);
+        out[2 * f] = int32_t(std::clamp(left, -top, top) * 2147483647.0f);
+        out[2 * f + 1] = int32_t(std::clamp(right, -top, top) * 2147483647.0f);
         if (fixed) { // USB-C at full main volume: the knob left out, a Park's fade kept
-            fixed[2 * f] = int32_t(std::clamp(dsp::master_clip(master_l[f] * park), -0.999f, 0.999f) * 2147483647.0f);
-            fixed[2 * f + 1] = int32_t(std::clamp(dsp::master_clip(master_r[f] * park), -0.999f, 0.999f) * 2147483647.0f);
+            float fl = master_l[f] * park, fr = master_r[f] * park;
+            if (!stock_output) { fl = dsp::master_clip(fl); fr = dsp::master_clip(fr); }
+            fixed[2 * f] = int32_t(std::clamp(fl, -top, top) * 2147483647.0f);
+            fixed[2 * f + 1] = int32_t(std::clamp(fr, -top, top) * 2147483647.0f);
         }
     }
     output_peak.store(peak, std::memory_order_relaxed);
@@ -4599,8 +4804,8 @@ void EngineHost::run_submix(unsigned s, unsigned frames) {
     if (strip_keyed(strip_sub(s))) key_buffers(sub_chain(s), strips[strip_sub(s)].values().comp_key, kl, kr);
     strips[strip_sub(s)].process(l, r, frames, kl, kr);
     spectrum_put(strip_sub(s), l, r, frames);
-    sub.mix_l.aim(sub.gain * sub.pan_left * pan_balance, frames, snap_mix);
-    sub.mix_r.aim(sub.gain * sub.pan_right * pan_balance, frames, snap_mix);
+    sub.mix_l.aim(sub.gain * sub.pan_left * pan_scale(), frames, snap_mix);
+    sub.mix_r.aim(sub.gain * sub.pan_right * pan_scale(), frames, snap_mix);
     if (sub.mix_l.flat() && sub.mix_r.flat()) {
         const float gl = sub.mix_l.at(0), gr = sub.mix_r.at(0);
         for (unsigned f = 0; f < frames; ++f) { l[f] *= gl; r[f] *= gr; }

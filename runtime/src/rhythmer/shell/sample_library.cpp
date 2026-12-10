@@ -32,16 +32,17 @@ namespace rhythmer {
 namespace fs = std::filesystem;
 
 namespace {
-// Its note (engine/root_find.h) as SampleRef::root keeps it.
-int8_t found_root(const std::vector<float>& mono) {
-    const SampleRoot root = find_root(mono);
-    return root.found() ? int8_t(root.pitch_class) : root_none;
+// Its note (engine/root_find.h) as SampleRef::root and SampleRef::cents keep it.
+void found_root(const std::vector<float>& mono, int8_t& root, int8_t& cents) {
+    const SampleRoot found = find_root(mono);
+    root = found.found() ? int8_t(found.pitch_class) : root_none;
+    cents = found.found() ? int8_t(std::clamp(found.cents, -50, 50)) : int8_t(0);
 }
 // A sample in memory: its hits and beats, and its note (unless the slot keeps one), from its sides summed at 44.1 kHz.
 void analyse_sample(const SampleData& data, LoadedSample& loaded, bool find_note = true) {
     const auto mono = model_mono(data);
     loaded.hit_count = find_hits_in(mono, loaded.hits, loaded.beats, &loaded.autos);
-    if (find_note) loaded.root = found_root(mono);
+    if (find_note) found_root(mono, loaded.root, loaded.cents);
 }
 } // namespace
 
@@ -88,6 +89,11 @@ int8_t SampleLibrary::root_of(unsigned n, const char* path) const {
     std::lock_guard<std::mutex> guard(lock);
     const auto& s = shown_at(n);
     return s.path == path ? s.root : root_unread;
+}
+int8_t SampleLibrary::cents_of(unsigned n, const char* path) const {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto& s = shown_at(n);
+    return s.path == path ? s.cents : int8_t(0);
 }
 void SampleLibrary::hold(unsigned n, std::vector<HeldRange> ranges) {
     std::lock_guard<std::mutex> guard(lock);
@@ -507,7 +513,7 @@ void list_into(const std::string& folder, std::vector<SampleFile>& out, bool car
     std::error_code error;
     if (folder.empty() || !fs::is_directory(folder, error)) return;
     for (auto it = fs::directory_iterator(folder, fs::directory_options::skip_permission_denied, error);
-         !error && it != fs::directory_iterator() && out.size() < 4000; it.increment(error)) {
+         !error && it != fs::directory_iterator() && out.size() < browse_read_most; it.increment(error)) {
         SampleFile f;
         if (entry_of(*it, f, card_top)) out.push_back(std::move(f));
     }
@@ -526,7 +532,8 @@ void list_paths(const std::vector<std::string>& paths, std::vector<SampleFile>& 
 // The Expansions folder's order as it opened (scan): which folder, for which kind, and whether by kind. Service thread.
 struct ShelfOrder {
     std::string folder;
-    bool keygroups = false, by_kind = false;
+    bool keygroups = false, by_kind = false; // by_kind: settled by what the packs hold (Track type or Maker)
+    uint8_t sort = 0;                         // Settings' Expansions row as it opened
 };
 ShelfOrder shelf_order;
 } // namespace
@@ -639,21 +646,35 @@ void SampleLibrary::scan() {
     // is out: a folder of hundreds of expansions lists at once, and each pack's cover, maker and programs come in as
     // they are read.
     packs::set_card(card_top, root_seen);
-    const bool shelf = !in_list && packs::expansions_folder(folder);
+    // A folder lists as the Expansions folder does by its name, or when expansions are half its rows or more
+    // (packs::shelf_folder): how many of its folders hold an Expansion.xml is looked at on packs' own thread, once.
+    unsigned xpns = 0;
+    bool has_folders = false;
+    for (const auto& f : files) { xpns += f.expansion; has_folders |= f.folder && !f.presets; }
+    bool probed = true;
+    const bool shelf = !in_list && !is_sf2(folder) && packs::shelf_folder(folder, xpns, unsigned(files.size()), &probed);
     const bool keygroups = packs::keygroups_first();
+    const uint8_t sort = packs::shelf_sort();
     if (!in_list && !folder.empty() && !is_sf2(folder)) packs::folder(folder);
     auto pack_row = [&](const SampleFile& f) { return f.expansion || (shelf && f.folder && !f.presets); };
-    // The Expansions folder: packs with the track's kind first, then the others (packs::shelf_rank), when every pack
-    // in it was already read as it opened; else by name. Settled as it opens and kept while it stays open, so packs read
-    // later never move a row under the cursor.
+    // The Expansions folder by Settings' Expansions row (issue 105): Name always by name; Track type packs with the
+    // track's kind first, then the others (packs::shelf_rank); Maker by <manufacturer>, then name. Those two when every
+    // pack in it was already read as it opened; else by name. Settled as it opens and kept while it stays open, so packs
+    // read later never move a row under the cursor.
     if (!shelf) shelf_order = {};
-    else if (shelf_order.folder != folder || shelf_order.keygroups != keygroups)
-        shelf_order = {folder, keygroups, std::all_of(files.begin(), files.end(), [&](const SampleFile& f) { return !pack_row(f) || packs::known(f.path); })};
+    else if (shelf_order.folder != folder || shelf_order.keygroups != keygroups || shelf_order.sort != sort)
+        shelf_order = {folder, keygroups,
+                       sort != 1 && std::all_of(files.begin(), files.end(), [&](const SampleFile& f) { return !pack_row(f) || packs::known(f.path); }), sort};
     std::map<std::string, int> rank;
+    std::map<std::string, std::string> maker;
     for (const auto& f : files)
         if (shelf_order.by_kind && pack_row(f))
-            if (const auto pack = packs::known(f.path)) rank[f.path] = packs::shelf_rank(*pack, keygroups);
+            if (const auto pack = packs::known(f.path)) {
+                if (shelf_order.sort == 0) rank[f.path] = packs::shelf_rank(*pack, keygroups);
+                else maker[f.path] = packs::maker_key(*pack);
+            }
     auto rank_of = [&](const SampleFile& f) { auto it = rank.find(f.path); return it == rank.end() ? 2 : it->second; };
+    auto maker_of = [&](const SampleFile& f) { auto it = maker.find(f.path); return it == maker.end() ? std::string(2, '\x7f') : it->second; };
     // MPC drum programs (kits) first, then instruments (keygroup programs, SFZ), as an expansion's folder holds
     // them among its samples (on a KEYGROUP track instruments first, then kits); then folders, then files. STARRED by
     // name; RECENT newest first, as kept.
@@ -666,9 +687,12 @@ void SampleLibrary::scan() {
             if (a_first != b_first) return a_first;
             if (a_next != b_next) return a_next;
             if (shelf && rank_of(a) != rank_of(b)) return rank_of(a) < rank_of(b);
+            if (shelf && !maker.empty() && maker_of(a) != maker_of(b)) return maker_of(a) < maker_of(b);
             return a.folder != b.folder ? a.folder : a.name != b.name ? a.name < b.name : a.path < b.path;
         });
+    if (files.size() > browse_rows_most) files.resize(browse_rows_most); // sorted first: the plain files past it go (browse_count)
     std::vector<packs::Soon> later; // in the rows' order: those at the top first
+    if (!probed && has_folders && !in_list && !folder.empty()) later.push_back({folder, packs::Read::Shelf}); // before its rows
     for (const auto& f : files) {
         if (in_list) later.push_back({f.path, packs::Read::Art});
         else if (pack_row(f)) later.push_back({f.path, f.expansion ? packs::Read::Xpn : packs::Read::Folder});
@@ -1391,7 +1415,7 @@ void SampleLibrary::stream_shape(const std::string& path, ShapeRead& out, bool f
     }
     if (!mono.empty()) {
         out.hit_count = find_hits_in(mono, out.hits, out.beats, &out.autos);
-        if (find_note) out.root = found_root(mono);
+        if (find_note) found_root(mono, out.root, out.cents);
     }
 }
 
@@ -1487,7 +1511,7 @@ void SampleLibrary::take_loaded() {
         auto& shown = show(s.slot).sample;
         if (!shown.streamed) continue;
         shown.overview = s.overview; shown.sides = s.sides; shown.stereo = s.stereo;
-        shown.hits = s.hits; shown.hit_count = s.hit_count; shown.beats = s.beats; shown.autos = s.autos; shown.root = s.root;
+        shown.hits = s.hits; shown.hit_count = s.hit_count; shown.beats = s.beats; shown.autos = s.autos; shown.root = s.root; shown.cents = s.cents;
         shown.shaped = true;
         show(s.slot).peaks = std::move(s.peaks);
         changes.fetch_add(1, std::memory_order_release);

@@ -116,6 +116,9 @@ public:
     void screen_input(unsigned entry, const ScreenInput& input);
     // The printed buttons the page of `entry`'s screen takes now (screen_key_mute, screen_key_erase), 0 none. Any thread.
     uint8_t screen_keys(unsigned entry) const;
+    // Issue 99: the pad colours `entry` set (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves the pads to
+    // Rhythmer, or it is not open. Any thread.
+    bool screen_pads(unsigned entry, std::array<uint32_t, 16>& out) const;
     void set_screen_param(unsigned entry, unsigned k, int value);
     ScreenPicturePtr screen_picture() const;
     // Companion screens (plugin/companion_screen.h, sdk/sample-plugin-sdk/include/sample_companion.h). MIDI thread:
@@ -126,6 +129,10 @@ public:
     void take_screen_requests(std::vector<ScreenRequest>& out);
     void set_param_index(unsigned entry, uint32_t generation, int index, int value);
     uint32_t live_generation(unsigned entry) const; // the generation the entry's plug-in was loaded on, 0 none
+    // Every parameter's value 0..1 now (false: not open), and one's value as the plug-in shows it ("" none). Any
+    // thread but audio.
+    bool param_values(unsigned entry, std::vector<float>& out) const;
+    std::string param_text(unsigned entry, int index) const;
     std::string screen_notice();
     std::string screens() const;
     // Its skin (plugin/plugin_skin.h), null none; loaded with it and never changed after. Any thread.

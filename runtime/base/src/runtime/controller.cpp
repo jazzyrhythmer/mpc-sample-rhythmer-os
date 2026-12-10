@@ -84,7 +84,7 @@ void Controller::follow_file_share(Session& session) {
 // the old rate, and USB-C audio converts as before.
 void Controller::follow_usb_rate(Session& session) {
     unsigned rate = session.audio.rate.load();
-    if (!usb_rate_follows || rate == usb_rate_tried || card.status().state != CardShareState::Home || gadget_mirror_live()) return;
+    if (app.usb_host_active() || !usb_rate_follows || rate == usb_rate_tried || card.status().state != CardShareState::Home || gadget_mirror_live()) return;
     usb_rate_tried = rate;
     auto change = set_uac2_rate(rate);
     if (change.result == GadgetChange::Result::Changed || change.result == GadgetChange::Result::Failed)
@@ -172,6 +172,7 @@ void Controller::run_midi(Session& session) {
             output.refresh();
             output.wake = Clock::time_point::max();
             app.midi_output(output, now);
+            if (output.synced) { output.synced = false; lights.update(send_surface, 48); } // SYNC OUT goes first
             if (now >= lights_due) {
                 app.lights(lights, now);
                 lights.update(send_surface, 48);

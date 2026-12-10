@@ -136,7 +136,7 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill(mod_kind_name(m.kind), m.kind == ModKind::Off ? colour::dim : c));
     }
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"SEQUENCES", "ROLL", macros ? "MACRO" : "MOD"}, 2, c}; // the hub's row: B3's cycle is MOTION, MOD, MACRO
+    SoftKeys keys {{seq_b1_key(s), "ROLL", macros ? "MACRO" : "MOD"}, 2, c}; // the hub's row: B3's cycle is MOTION, MOD, MACRO
     keys.dots[2] = 3; keys.dot_at[2] = macros ? 2 : 1;
     if (s.ui.shift) { // Shift + B3: the lane last turned onto the one in hand
         keys = SoftKeys {{"", "", "ADD"}, -1, c};

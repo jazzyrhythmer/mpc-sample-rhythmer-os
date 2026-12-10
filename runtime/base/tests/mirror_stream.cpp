@@ -64,11 +64,23 @@ static std::string get(const std::string& path, const std::string& host = "127.0
 int main() {
     using mirror_frame::screen_height;
     using mirror_frame::screen_width;
-    MirrorStream stream({true, 320, 240, 60}, 0);
+    int reserved = socket(AF_INET, SOCK_STREAM, 0);
+    assert(reserved >= 0);
+    sockaddr_in occupied {};
+    occupied.sin_family = AF_INET;
+    occupied.sin_addr.s_addr = htonl(INADDR_ANY);
+    assert(bind(reserved, reinterpret_cast<sockaddr*>(&occupied), sizeof occupied) == 0);
+    assert(listen(reserved, 1) == 0);
+    socklen_t occupied_size = sizeof occupied;
+    assert(getsockname(reserved, reinterpret_cast<sockaddr*>(&occupied), &occupied_size) == 0);
+    const uint16_t preferred = ntohs(occupied.sin_port);
+    MirrorStream stream({true, 320, 240, 60}, preferred);
     for (int n = 0; n < 200 && !stream.status().port; ++n) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     auto status = stream.status();
     port = status.port;
-    assert(port && status.network && status.state == MirrorState::Waiting && status.viewers == 0);
+    assert(port && port != preferred && status.network && status.state == MirrorState::Waiting && status.viewers == 0);
+
+    close(reserved);
 
     // The screen thread: offers a picture when one is wanted, and a changed one when the test says.
     std::vector<uint32_t> screen(size_t(screen_width) * screen_height, 0xff102030u);
@@ -86,7 +98,7 @@ int main() {
     assert(page.rfind("HTTP/1.1 200 OK\r\n", 0) == 0 && page.find("text/html") != std::string::npos && page.find("stream.mjpg") != std::string::npos);
 
     // One picture: the screen as it is, a whole JPEG of the length said.
-    std::string still = get("/screen.jpg?now", "melodee.local");
+    std::string still = get("/screen.jpg?now", "rhythmer.local");
     assert(still.rfind("HTTP/1.1 200 OK\r\n", 0) == 0 && still.find("Content-Type: image/jpeg") != std::string::npos);
     size_t body = still.find("\r\n\r\n") + 4;
     size_t length = std::stoul(still.substr(still.find("Content-Length: ") + 16));

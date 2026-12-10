@@ -72,10 +72,11 @@ public:
     // One complete message to `address`, written before this pass ends.
     // False when that port is gone or its queue is full.
     virtual bool send(const std::string& address, const MidiPacket& packet) = 0;
-    // CV_CLK_OUT high or low now. The first call takes the line (opt-in, as
-    // the `clock-out` command does); false when the kernel or another owner
-    // holds it, so an app should stop asking until the user turns it on
-    // again. On exit the runtime leaves it low and releases it.
+    // SYNC OUT high or low now: the surface's channel-16 CC 0 and CC 1, sent
+    // in this pass, and CV_CLK_OUT (the first call takes that line, opt-in, as
+    // the `clock-out` command does). False when neither the surface nor the
+    // line can be driven, so an app should stop asking until the user turns it
+    // on again. On exit the runtime leaves both low and releases the line.
     virtual bool sync(bool high) = 0;
     // Call the hook again by `at`; the earliest asked for in a pass wins.
     virtual void wake_at(Clock::time_point at) = 0;
@@ -116,6 +117,7 @@ public:
     // session().mirror says how it goes. Apps that never override it have
     // no webcam (a webcam an earlier app left is taken out).
     virtual ScreenMirrorMode screen_mirror() const { return {}; }
+    virtual bool usb_host_active() const { return false; }
     // Any thread: whether the card is a network drive for the computer on
     // the USB-C network, and the name the server goes by
     // (drivers/file_share.h). The runtime acts on a change within a second;

@@ -15,7 +15,6 @@ namespace rhythmer {
 using namespace sampler;
 
 // A one shot's region edges inside its file fade over 2 ms of the sample (edge_gain).
-constexpr double slice_edge = 0.002 * dsp::model_rate;
 
 SamplerEngine::SamplerEngine() {
     const auto& info = engine_info(EngineKind::Sampler);
@@ -74,6 +73,37 @@ SamplerEngine::Voice& SamplerEngine::free_voice() {
 void SamplerEngine::end_stream(Voice& v) {
     if (v.stream >= 0 && pager) pager->close(v.stream);
     v.stream = -1;
+    if (v.waits && pager) pager->stop_waiting();
+    if (v.gives && pager) pager->freed();
+    v.waits = nullptr;
+    v.gives = false;
+}
+
+// With every stream taken (StreamPager::stream_count, all tracks together), a voice that got none plays its held
+// start and waits. At each block's start it takes a stream that came free; and while voices wait anywhere, this
+// engine's oldest voice already let go (its release) fades out, as a choke does, and its stream goes to them.
+void SamplerEngine::share_streams() {
+    if (!pager || pager->waiters() <= 0) return;
+    for (auto& v : voices) {
+        if (!v.waits || v.pad < 0) continue;
+        const uint32_t at = uint32_t(std::max(0.0, v.stretch ? v.place : v.position));
+        const uint32_t safe = v.head_end > at ? v.head_end - at : 0; // what is held from here on
+        const int stream = pager->open(*v.waits, at, false, float(std::max(v.advance, v.step)), safe);
+        if (stream < 0) break; // none free yet
+        pager->stop_waiting();
+        v.waits = nullptr;
+        v.stream = stream;
+        v.capped = false;
+    }
+    while (pager->claim()) {
+        Voice* oldest = nullptr;
+        for (auto& v : voices)
+            if (v.pad >= 0 && v.stream >= 0 && !v.choked && v.env.stage == dsp::Envelope::Stage::Release && (!oldest || v.age < oldest->age))
+                oldest = &v;
+        if (!oldest) { pager->unclaim(); break; }
+        oldest->choked = true;
+        oldest->gives = true;
+    }
 }
 
 void SamplerEngine::start(Voice& v, const PadSound& sound, int pad, int velocity, int semitones, int cutoff, int trigger,
@@ -146,6 +176,7 @@ void SamplerEngine::start(Voice& v, const PadSound& sound, int pad, int velocity
             if (v.reverse && part) { v.pad = -1; return; }
             v.capped = true;
             v.head_end = v.reverse ? (v.end > stream_chunk ? v.end - stream_chunk : 0) : std::min(v.start + stream_chunk, v.end);
+            if (!v.reverse) { v.waits = part ? part : streamed; pager->wait(); } // share_streams() may find it one
         }
     }
 }
@@ -379,7 +410,7 @@ void SamplerEngine::reach(Voice& v, const PadSound& sound) {
     const bool was_reverse = v.reverse;
     const double was_at = v.stretch ? v.place : v.position;
     // Within a region edge's fade of it counts as reached: the fade would come in a step.
-    const double at = v.stretch ? v.place : v.position, edge = slice_edge * v.scale;
+    const double at = v.stretch ? v.place : v.position, edge = edge_frames * v.scale;
     if (!sound.loop && (reverse ? at < start + edge : at >= end - 1 - edge)) { v.choked = true; return; }
     v.reverse = reverse;
     v.start = !reverse && at < start + edge ? std::min(v.start, uint32_t(std::max(0.0, at))) : start;
@@ -879,8 +910,10 @@ void SamplerEngine::release_key(int key) {
             }
         }
     }
+    // The pad's own voices at this key's pitch alone: a KEYGROUP track's WAV and a 16 Levels pad play every key on one
+    // pad, and a key let go stopped the others held. A linked pad's (played at its own pitch) end with any press of it.
     for (auto& v : voices)
-        if (v.trigger == pad && v.pad >= 0 && v.held && (!v.zone || v.semis == semis)) { // a one shot plays on to its end (a loop until hit again)
+        if (v.trigger == pad && v.pad >= 0 && v.held && (v.pad != pad || v.semis == semis)) { // a one shot plays on to its end (a loop until hit again)
             v.held = false;
             if (v.gate) { v.env.gate(false); v.filter_env.gate(false); }
         }
@@ -1034,14 +1067,14 @@ float SamplerEngine::frames_left(const Voice& v, double at, double speed) const 
 }
 
 // A region that starts or ends inside its file (a chop's slice, a trimmed
-// pad) fades in and out over 2 ms of the sample at those edges, whichever
+// pad) fades in and out over 2 ms of the sample (issue 82: Settings' Slice fade, up to 20 ms) at those edges, whichever
 // way it plays, so a cut mid-wave does not click (shell/chop.h's Zero Snap
 // puts the cuts on zero crossings; this catches what is left: stereo, DC,
 // deep bass). A loop has no fades: it would dip at every turn.
 float SamplerEngine::edge_gain(const Voice& v, double at) {
     double g = 1;
-    if (v.edge_in) g = std::min(g, (at - v.start) / (slice_edge * v.scale)); // 2 ms at the frames it reads
-    if (v.edge_out) g = std::min(g, ((v.end - 1) - at) / (slice_edge * v.scale));
+    if (v.edge_in) g = std::min(g, (at - v.start) / (edge_frames * v.scale)); // 2 ms (Slice fade) at the frames it reads
+    if (v.edge_out) g = std::min(g, ((v.end - 1) - at) / (edge_frames * v.scale));
     return float(std::clamp(g, 0.0, 1.0));
 }
 
@@ -1164,7 +1197,7 @@ bool SamplerEngine::plain_run(const Voice& v, unsigned frames) const {
     // Everywhere it can read this run, with a frame to spare.
     const double travel = double(frames + 1) * v.step;
     const double lo = v.reverse ? v.position - travel : v.position, hi = v.reverse ? v.position : v.position + travel;
-    const double edge = slice_edge * v.scale;
+    const double edge = edge_frames * v.scale;
     if (v.edge_in && lo - v.start < edge) return false;           // edge_gain() is exactly 1 from here
     if (v.edge_out && (v.end - 1) - hi < edge) return false;
     if (!v.loop && (v.tail > 0 || v.filter_tail > 0)) {            // voice_out()'s fades to the end not begun
@@ -1884,6 +1917,7 @@ void SamplerEngine::render_stereo(float* left, float* right, unsigned frames) {
     edge_step = (1.0f / 64) * dsp::model_frames();
     played_frames += frames;
     glide_setup();
+    share_streams();
     retune_voices();
     // Portamento: each sliding voice a block nearer its key (its usual 8 ms glide smooths the steps between blocks).
     for (auto& v : voices) {
@@ -2071,7 +2105,7 @@ void SamplerEngine::render_stereo(float* left, float* right, unsigned frames) {
             bool done = own_chain ? rung || l.quiet >= uint32_t(lane_quiet_seconds * dsp::sample_rate()) : !l.fed;
             if (done) l.pad = -1;
         }
-    for (auto& v : voices) if (v.stream >= 0 && v.pad < 0) end_stream(v); // what ended this block lets its stream go
+    for (auto& v : voices) if (v.pad < 0 && (v.stream >= 0 || v.waits || v.gives)) end_stream(v); // what ended this block lets its stream go
     if (!filtered) return;
     float* io[2] {left, right};
     for (unsigned side = 0; side < 2; ++side)

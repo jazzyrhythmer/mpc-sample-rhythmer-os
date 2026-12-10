@@ -174,8 +174,8 @@ screen. Option names can differ between versions of MIDI Control Center.
    **Remote pattern CC** and **Remote sequence CC** are 102, 103 and 104
    already.
 2. Move fader 1 to pick a track. Press a bank A pad to launch that track's
-   pattern, or a bank B pad to launch a sequence. Both start at the next bar
-   (at once when stopped).
+   pattern, or a bank B pad to launch a sequence. Both start as Settings >
+   **SEQ** > **Launch** says (at once when stopped).
 
 Use a channel for Remote that no track plays on. Remote CCs do not reach the
 tracks. With **Receive program change** on, a pad set to send Program Change

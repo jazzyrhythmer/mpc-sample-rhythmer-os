@@ -122,7 +122,7 @@ void draw_bar(Paint& p, const Snapshot& s, unsigned caret, juce::Colour c) {
     constexpr int rows = 5;
     int base = (lo + hi) / 2 - rows / 2;
     constexpr float top = zone::picture_y + 8, ch = 64, colw = 15.6f, stepw = 18.0f, beat_gap = 2.2f; // room at the right for +▸
-    unsigned spare = spare_end(s.project, pattern); // the steps the caret may walk to, the spare ones past `steps`
+    unsigned spare = spare_end(s.project, pattern, s.track().pattern); // the steps the caret may walk to, the spare ones past `steps`
     auto x_of = [&](unsigned k) { return zone::pad + k * stepw + float(k / 4) * beat_gap; };
     uint32_t loop = lane >= 0 ? pattern.lane_length(unsigned(lane)) : pattern.length;
     unsigned lane_steps = std::max(1u, (loop + pattern.q() - 1) / pattern.q());
@@ -413,7 +413,7 @@ void draw(Paint& p, const Snapshot& s) {
     if (keys_shown.size() > 3) p.text("+" + juce::String(int(keys_shown.size()) - 3), ix, cy - 9, 30, 18, plain(colour::mid, type::body));
     if (keys_shown.empty()) p.text("Rest", ix, cy - 9, 80, 18, plain(colour::dim, type::body));
     if (s.ui.step_pads) return; // STEPS: the caret goes where a pad is held, not on
-    unsigned end = spare_end(s.project, pattern); // on into the spare steps while it can grow, else round
+    unsigned end = spare_end(s.project, pattern, s.track().pattern); // on into the spare steps while it can grow, else round
     juce::String next = juce::String((caret + 1 >= end ? 0 : caret + 1) + 1);
     auto next_style = plain(colour::amber, type::body, Weight::Bold);
     float nw = p.width(next, next_style) + 14;

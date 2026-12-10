@@ -8,8 +8,10 @@
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/pad_bank.h"
 #include "rhythmer/shell/pad_job.h"
+#include "rhythmer/shell/roll.h"
 #include "rhythmer/pages/common.h"
 #include "rhythmer/shell/stock_seq.h"
+#include "rhythmer/shell/sequences.h"
 #include "rhythmer/shell/song_range.h"
 #include "rhythmer/model/print.h"
 #include "rhythmer/shell/free_length.h"
@@ -224,7 +226,8 @@ std::array<ui::KnobCard, 3> cards_of(const Snapshot& s) {
         if (int(n) == moved) { // as a pot turning, or hollow with the fader's place until it reaches the value
             const auto& f = s.ui.fader;
             c.fader = true;
-            c.state = f.position >= 0 && !f.engaged ? ui::KnobCard::State::Pickup : ui::KnobCard::State::Turning;
+            // The stock app's fader (shell/stock_fader.h) moves the card only when it sets the value: always its value.
+            c.state = !stock_fader() && f.position >= 0 && !f.engaged ? ui::KnobCard::State::Pickup : ui::KnobCard::State::Turning;
             c.pot = c.state == ui::KnobCard::State::Pickup ? f.position / 127.0f : -1;
         }
         describe_card(s, b, c);
@@ -465,7 +468,7 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         c.value = (b.value > 0 ? "+" : b.value < 0 ? juce::String::fromUTF8("\xe2\x88\x92") : juce::String()) + juce::String(std::abs(b.value));
         break;
     case Kind::PatternSteps: case Kind::PatternLength: { // by the bar; a length not whole bars in sixteenths (issue 27), else steps of Q
-        unsigned bar = std::max(s.project.bar_ticks(), 1u);
+        unsigned bar = std::max(s.project.bar_ticks(s.track().pattern), 1u);
         juce::String which = "P" + juce::String(s.track().pattern % pattern_count + 1) + " "; // the pattern it belongs to
         c.label = which + "LENGTH"; c.label_mixed = which + "Length"; // mixed case where capitals don't fit (P128)
         if (s.ui.free_growing) { // Free length: the bars the take has reached, growing (shell/free_length.h)
@@ -476,6 +479,12 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         }
         uint32_t length = free_shown(s.pattern, s.ui.column_ticks); // a Free pattern: the take's length (0 Free)
         if (!length) { c.value = "Free"; break; }
+        if (b.kind == Kind::PatternSteps) { // Shift + K1: the length in sixteenths, its own name so it reads apart from K1 (issue 120)
+            c.label = which + "STEPS"; c.label_mixed = which + "Steps";
+            unsigned steps = (length + sixteenth_ticks - 1) / sixteenth_ticks;
+            c.value = juce::String(steps); c.unit = "/16";
+            break;
+        }
         if (length % bar && length % sixteenth_ticks == 0) { c.value = juce::String(length / sixteenth_ticks) + "/16"; break; }
         if (length % bar) { c.value = juce::String((length + s.pattern.q() - 1) / s.pattern.q()); c.unit = "steps"; break; }
         unsigned bars = length / bar;
@@ -485,7 +494,12 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
     case Kind::Division: c.label = "P" + juce::String(s.track().pattern % pattern_count + 1) + " Q"; c.value = division_name(Division(b.value)); break;
     case Kind::TimeSignature: {
         auto sig = time_signatures[unsigned(b.value) % time_signature_count];
-        c.label = "TIME SIG"; c.value = juce::String(sig.beats) + "/" + juce::String(sig.unit);
+        c.label = "TIME SIG";
+        if (s.project.seq_tempo) { // issue 93: the pattern in hand's own
+            juce::String which = "P" + juce::String(s.track().pattern % pattern_count + 1) + " ";
+            c.label = which + "TIME SIG"; c.label_mixed = which + "Time sig";
+        }
+        c.value = juce::String(sig.beats) + "/" + juce::String(sig.unit);
         break;
     }
     case Kind::TcShift:
@@ -569,6 +583,13 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         break;
     }
     case Kind::SongZoom: c.label = "ZOOM"; c.value = juce::String(song_zooms[b.value]); c.unit = "bars"; break;
+    case Kind::RollZoom: { // Roll's Shift + K3: the view's width
+        const unsigned bar = s.project.bar_ticks(s.track().pattern), beat = s.project.beat_ticks(s.track().pattern);
+        const auto stops = roll_zoom_stops(s.pattern, bar, beat);
+        const auto name = roll_zoom_name(s.pattern, stops[size_t(std::clamp(b.value, 0, int(stops.size()) - 1))], bar, beat);
+        c.label = "ZOOM"; c.value = juce::String(name.value); c.unit = juce::String(name.unit);
+        break;
+    }
     case Kind::SongPattern: { // issue 60: the place in the list, named as the pattern is elsewhere
         const int clip = s.project.song.clip_at(s.ui.track, s.ui.song_cursor);
         const unsigned now = clip >= 0 ? s.project.song.clips[size_t(clip)].pattern : s.ui.song_pattern;
@@ -895,7 +916,7 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         c.label = "SOURCE";
         unsigned code = input_choices(s.project, s.ui.track, s.ui.settings.input).code_at(b.value);
         if (code < input_track_code) {
-            c.value = input_source_name(InputSource(code));
+            c.value = source_name(s, InputSource(code)); // a USB audio device on the port by its name
             if (source_in_use(s, InputSource(code))) c.unit = "IN USE"; // the ADC is on the other input: silent
             break;
         }
@@ -919,10 +940,12 @@ void describe_card(const Snapshot& s, const Binding& b, ui::KnobCard& c) {
         }
         if (stock_knob_fx()) { // the stock app's insert: its labels and value text (core engine/stock_knob_fx.h)
             const auto& k = s.project.stock_knob;
-            const int at = stock_knob_param(k.fx, unsigned(b.id));
+            const int at = s.ui.stock_vst_param(k.fx, unsigned(b.id));
             const float v = at >= 0 ? k.values[size_t(at)] : 0.0f;
-            c.label = stock_knob_label(k.fx, unsigned(b.id)); c.label_mixed = c.label;
-            c.value = juce::String(stock_knob_text(k.fx, unsigned(b.id), v)); c.fill = v;
+            c.label = at >= 0 ? stock_knob_label(k.fx, unsigned(b.id)) : "-"; c.label_mixed = c.label;
+            c.value = stock_knob_is_vst2(k.fx) ? juce::String(s.ui.stock_vst_text[unsigned(b.id) % 6].data()) // the plug-in's own
+                                               : juce::String(stock_knob_text(k.fx, unsigned(b.id), v));
+            c.fill = v;
             break;
         }
         const auto& pi = effect_info(EffectKind(s.project.knob_fx.kind)).params[unsigned(b.id) % effect_params];
@@ -1170,7 +1193,7 @@ unsigned key_pages(const Snapshot& s, unsigned key, std::array<juce::String, 6>&
     } else if ((s.ui.page == PageId::Motion || s.ui.page == PageId::ModPage) && key == 2 && mod_shown(s.ui)) { // Seq's B3: its three pages
         names[0] = "MOTION"; names[1] = "MOD"; names[2] = "MACRO"; n = 3;
         at = s.ui.page == PageId::Motion ? 0 : s.ui.mod_view == 1 ? 2 : 1;
-    } else if ((s.ui.page == PageId::Patterns || s.ui.page == PageId::Scenes) && key == 0) { // Seq's B1: its two pages
+    } else if ((s.ui.page == PageId::Patterns || s.ui.page == PageId::Scenes) && key == 0 && sequences_on(s.ui)) { // Seq's B1: its two pages
         names[0] = "SEQUENCES"; names[1] = "PATTERNS"; n = 2; at = s.ui.page == PageId::Patterns ? 1 : 0;
     }
     return n > 1 ? n : 0;
@@ -1204,10 +1227,11 @@ void mix_soft(Context& c, int key) {
     if (next != c.ui.page) c.open(next);
 }
 
+const char* seq_b1_key(const Snapshot& s) { return sequences_on(s.ui) ? "SEQUENCES" : "PATTERNS"; }
 const char* motion_key(const Snapshot& s) { return motion_shown(s.ui, s.pattern) ? "MOTION" : ""; }
 
 void seq_hub_soft(Context& c, int key) {
-    static const PageId pages[] {seq_home, PageId::Roll, PageId::Motion}; // B1: Sequences (again there: Patterns)
+    const PageId pages[] {seq_home(c.ui), PageId::Roll, PageId::Motion}; // B1: Sequences (again there: Patterns; Sequences Off: Patterns)
     if (unsigned(key) % 3 == 2 && !motion_shown(c.ui, c.pattern())) return; // Basic: no MOTION key (shell/features.h)
     if (pages[unsigned(key) % 3] != c.ui.page) c.open(pages[unsigned(key) % 3]);
 }
@@ -1300,9 +1324,19 @@ juce::String engine_word(EngineKind kind) {
 
 bool source_in_use(const Snapshot& s, InputSource source) { return InputRoute::adc_taken(source, s.ui.adc_needs); }
 
+juce::String usb_device_name(const Snapshot& s) {
+    return s.ui.settings.usb_port == 1 && s.machine.usb_card_in ? juce::String(s.ui.settings.usb_dev()) : juce::String();
+}
+
+juce::String source_name(const Snapshot& s, InputSource source) {
+    juce::String device = from_usb(source) ? usb_device_name(s) : juce::String();
+    if (device.isEmpty()) return input_source_name(source);
+    return device + (source == InputSource::UsbL ? " L" : source == InputSource::UsbR ? " R" : "");
+}
+
 juce::String input_name(const Snapshot& s, bool with_tap) {
     const auto& in = s.ui.settings.input;
-    if (in.source != InputSource::Track) return input_source_name(in.source);
+    if (in.source != InputSource::Track) return source_name(s, in.source);
     unsigned t = in.track % track_count;
     juce::String name = "Track " + juce::String(t + 1);
     if (with_tap) return name + (in.post ? " Post" : " Pre"); // the header: the track and its tap

@@ -39,7 +39,7 @@ void Context::keep_played(unsigned t, int k, int velocity, bool down) {
 void Context::capture() {
     const auto& set = ui.settings;
     CaptureAsk ask;
-    ask.bar = std::max(1u, project.bar_ticks());
+    ask.bar = std::max(1u, project.bar_ticks(ui.lead_pattern)); // the bars played (issue 93)
     ask.bars = set.capture_bars;
     ask.grid = set.capture_quantise == 0 ? 1 : set.capture_quantise == 1 ? sixteenth_ticks : 2 * sixteenth_ticks;
     ask.tick_ms = 60000.0 / (std::max(tempo_now(), 300u) / 10.0) / ticks_per_quarter;
@@ -71,7 +71,7 @@ void Context::capture() {
     if (edit.patterns_after.empty()) { notice(full ? "No empty pattern to capture into" : "Nothing played to capture"); return; }
     for (const auto& p : edit.patterns_after) {
         restore_pattern(p.track, p.pattern, p.value);
-        pick(p.track, p.pattern); // and it plays from here (the next bar while playing), kept in the sequence in hand
+        pick(p.track, p.pattern, LaunchAt::NextBar); // and it plays from here (the next bar while playing), kept in the sequence in hand
     }
     unsigned count = unsigned(edit.patterns_after.size());
     ui.captured_pattern = uint8_t(selected >= 0 ? selected : edit.patterns_after.front().pattern);

@@ -120,7 +120,7 @@ void draw_clip(Paint& p, const Snapshot& s, const Clip& clip, float y, unsigned 
 
 // B1-B3 follow what is under the cursor; with Shift, the clip's second jobs.
 SoftKeys keys_of(const Snapshot& s, const Clip* clip, juce::Colour c) {
-    if (s.ui.shift) return {{s.ui.jam_count || s.ui.jam_logging ? "JAMS" : "", clip ? "MOTION" : "", clip ? "OWN PATTERN" : ""}, -1, c};
+    if (s.ui.shift) return {{"JAMS", clip ? "MOTION" : "", clip ? "OWN PATTERN" : ""}, -1, c};
     if (clip) return {{"EXPORT", clip->muted ? "UNMUTE" : "MUTE", "DUPLICATE"}, -1, c};
     return {{"EXPORT", "", s.project.tracks[s.ui.track].used() ? "PLACE" : ""}, -1, c};
 }
@@ -472,7 +472,7 @@ void own_pattern(Context& c, int index) {
 // Into the clip's pattern: its notes, or with `motion` its motion lanes.
 void open_clip(Context& c, int index, bool motion) {
     Clip clip = c.project.song.clips[size_t(index)];
-    c.launch(clip.track, clip.pattern);
+    c.launch(clip.track, clip.pattern, LaunchAt::NextBar);
     c.sync_song();
     auto engine = c.track().engine;
     c.open(motion ? PageId::Motion : engine == EngineKind::Sampler ? PageId::StepEdit : PageId::Roll);

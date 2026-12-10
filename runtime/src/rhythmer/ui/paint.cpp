@@ -17,6 +17,7 @@ bool tight = false;       // an outline face's letters closed up a little, for a
 struct AppFace {
     std::vector<FaceFile> files; // one variable font, or the four weights
     float scale = 1, tracking = 0;
+    bool ligatures = true;
     bool set() const { return !files.empty(); }
 } app_face;
 
@@ -74,6 +75,7 @@ juce::Font make_font(float size, Weight weight, bool caps) {
     if (pixel_face()) return juce::Font(juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(pixel_size(size)));
     if (app_face.set()) { // the app's face: its own scale and spacing, the kerning factor a share of its own height
         auto options = juce::FontOptions(typefaces()[size_t(weight)]).withPointHeight(size * app_face.scale);
+        if (!app_face.ligatures) options = options.withFeatureDisabled("liga");
         float tracking = app_face.tracking + (caps ? type::caps_tracking : 0) - (tight ? 0.04f : 0);
         if (tracking != 0) {
             const float height = juce::Font(juce::FontOptions(typefaces()[0]).withPointHeight(100)).getHeight() / 100;
@@ -189,7 +191,7 @@ const juce::GlyphArrangement& cached_layout(const juce::String& value, float siz
 } // namespace
 
 void use_face(unsigned face) { face_in_use = face % face_choices; }
-void use_app_face(std::vector<FaceFile> files, float scale, float tracking) { app_face = {std::move(files), scale, tracking}; }
+void use_app_face(std::vector<FaceFile> files, float scale, float tracking, bool ligatures) { app_face = {std::move(files), scale, tracking, ligatures}; }
 unsigned face_count() { return face_choices; }
 const char* face_name(unsigned face) { return faces[face % faces.size()].name; }
 

@@ -9,6 +9,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <future>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -44,6 +45,21 @@ int main(int argc, char** argv) {
         }
         return slurp(config + "/MaxPower") == "500\n";
     };
+
+    // A USB role change owns this guard while the UDC is being switched.
+    // A competing audio reconfiguration must wait and preserve MIDI/network links.
+    std::unique_lock<std::recursive_mutex> role(usb_gadget_relink_mutex());
+    std::promise<void> queued;
+    auto device_rate = std::async(std::launch::async, [&] {
+        queued.set_value();
+        return set_uac2_rate(48000, root, saved);
+    });
+    queued.get_future().wait();
+    assert(device_rate.wait_for(std::chrono::milliseconds(25)) == std::future_status::timeout);
+    assert(slurp(function + "/p_srate") == "44100\n");
+    role.unlock();
+    assert(device_rate.get().result == GadgetChange::Result::Changed && linked());
+    assert(set_uac2_rate(44100, root, saved).result == GadgetChange::Result::Changed);
 
     assert(widen_uac2_playback(28, root, saved).result == GadgetChange::Result::Failed); // Past the kernel's 27.
     assert(slurp(function + "/p_chmask") == "3\n");

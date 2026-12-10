@@ -5,6 +5,7 @@
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/context.h"
 #include "rhythmer/shell/fader_job.h"
+#include "rhythmer/shell/stock_fader.h"
 #include "rhythmer/shell/stock_seq.h"
 #include "rhythmer/shell/takeover.h"
 #include <algorithm>
@@ -65,6 +66,28 @@ void erase_lane(Context& c, const FaderJob& job) {
         ask(c, UiState::Ask::EraseLane, lane);
     else c.notice("No motion on " + lane_name(track, lane, &c.project));
 }
+// The stock app's fader (shell/stock_fader.h): a new card, another pad, or the value moved by something else since the
+// fader last set it ends the takeover (its last place kept); then the stock app's SoftTakeover.
+void stock_move(Context& c, const FaderJob& job, int before, int position) {
+    auto& pot = c.ui.fader;
+    const auto& b = job.binding;
+    if (!b.bound()) return;
+    const unsigned target = c.ui.settings.stock_fader_target % stock_fader_targets;
+    uint32_t key = b.key(c.ui.track);
+    if (job.pad) key ^= uint32_t(c.track().last_pad % sampler_pads + 1) << 18;
+    if (pot.bound != key || ((pot.engaged || pot.scaled >= 0) && pot.set != b.value)) {
+        pot.bound = key;
+        pot.engaged = false;
+        pot.scaled = -1;
+        pot.set = b.value;
+    }
+    float place = 0;
+    if (!stock_takeover_move(c.ui.settings.fader_takeover, pot, before, position, stock_fader_place(target, b), place)) return;
+    const int to = stock_fader_value(target, b, place);
+    pot.set = to;
+    c.ui.fader_moved_at = c.now; // the page's card for it shows the value, as a pot's turn
+    if (to != b.value) c.apply(b, to);
+}
 } // namespace
 
 void fader_move(Context& c, int value, bool syncing) {
@@ -74,6 +97,13 @@ void fader_move(Context& c, int value, bool syncing) {
     auto job = fader_job(c.project, ui);
     bool live = !c.show_drawn(job.binding); // its value as the page shows it, for takeover; drawing on Motion: a bend point set, the track's bend left alone
     before = fader_reach(job, before); // a bend's wide middle: where the fader reaches, not where it sits
+    if (stock_fader()) { // the stock app's (shell/stock_fader.h)
+        if (syncing || ui.ask != UiState::Ask::None) return;
+        if (ui.erase) ui.erase_used = true;
+        if (stock_sequencer() && ui.page == PageId::StepEdit) { stock_step_fader(c, value); return; }
+        stock_move(c, job, before, value);
+        return;
+    }
     int reach = fader_reach(job, value);
     check_takeover(c, job, before);
     if (syncing) return; // where it sits at start: nothing moves
@@ -91,6 +121,7 @@ void fader_move(Context& c, int value, bool syncing) {
 }
 
 void fader_check(Context& c) {
+    if (stock_fader()) return; // the stock app's: its takeover is checked as the fader moves (stock_move())
     auto job = fader_job(c.project, c.ui);
     c.show_drawn(job.binding);
     check_takeover(c, job, fader_reach(job, c.ui.fader.position));
@@ -126,6 +157,7 @@ void set_fader_target(Context& c, unsigned target) {
 }
 
 void learn_fader(Context& c, const Binding& card, unsigned pot) {
+    if (stock_fader()) return; // the stock app's fader keeps its one target
     auto& t = c.track();
     if (!t.used() || c.ui.settings.fader_lock) return; // Fader lock: a pot turned leaves the fader where it is
     // Motion's card (Binding::Kind::MotionLane): the lane's own card, the one its turn turns (Context::apply)
@@ -157,6 +189,18 @@ void toggle_fader_pin(Context& c) {
     if (!t.used()) return;
     t.fader_pin = !t.fader_pin;
     c.notice(t.fader_pin ? "Fader pinned" : "Fader follows the pots");
+}
+
+void stock_fader_pick(Context& c, unsigned target) {
+    auto& s = c.ui.settings;
+    if (target >= stock_fader_targets || s.stock_fader_target == target) return;
+    s.stock_fader_target = uint8_t(target);
+    c.settings_save_at = std::max<uint32_t>(c.now, 1) + 1000; // into the stock app's settings file, in place
+}
+
+void stock_fader_toggle(Context& c) {
+    c.ui.settings.stock_fader_on = !c.ui.settings.stock_fader_on;
+    c.settings_save_at = std::max<uint32_t>(c.now, 1) + 1000;
 }
 
 void toggle_fader(Context& c) {

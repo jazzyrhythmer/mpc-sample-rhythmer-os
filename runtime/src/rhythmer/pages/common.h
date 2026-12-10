@@ -57,6 +57,10 @@ juce::String pad_name(const Snapshot& s, unsigned kit, bool short_form);
 enum class StageKind : uint8_t;
 void instrument_picture(ui::Paint& p, const Snapshot& s, StageKind kind);
 // The input source as Record and Input Config name it: "Rear", or a track's "Track 3 Prophet" (with_tap: "Track 3 Post").
+// While the USB-C port is a USB host, the audio device on it by name ("" otherwise), and a source's name with it in
+// place of USB (Input Config's USB socket and SOURCE card).
+juce::String usb_device_name(const Snapshot& s);
+juce::String source_name(const Snapshot& s, InputSource source);
 juce::String input_name(const Snapshot& s, bool with_tap);
 juce::String engine_word(EngineKind kind); // "Prophet", "FM6"
 // The mic or the rear inputs while a loop or MIDI track has the ADC on the other one: silent, shown IN USE.
@@ -130,6 +134,7 @@ unsigned key_pages(const Snapshot& s, unsigned key, std::array<juce::String, 6>&
 ui::SoftKeys mix_keys(const Snapshot& s); // the MIX hub's row (shell/mix_hub.h): TRACKS SENDS FX, the page's lit
 void mix_soft(Context& c, int key);       // and where its keys go
 void seq_hub_soft(Context& c, int key); // the SEQUENCE hub's row: B1-B3 open SEQUENCES, ROLL, MOTION
+const char* seq_b1_key(const Snapshot& s); // the SEQ hub's B1 label: SEQUENCES, or PATTERNS with Sequences Off (issue 120)
 const char* motion_key(const Snapshot& s); // B3's label there: MOTION, or none when Basic leaves it out (shell/features.h)
 
 } // namespace rhythmer

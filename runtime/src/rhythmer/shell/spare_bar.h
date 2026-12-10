@@ -15,17 +15,17 @@
 namespace rhythmer {
 
 // The length that holds `step`: to the end of the bar it falls in. 0 when it holds it already or would pass 128 bars.
-inline uint32_t spare_length(const Project& project, const Pattern& p, unsigned step) {
-    uint64_t bar = std::max(project.bar_ticks(), 1u), at = uint64_t(step + 1) * p.q();
+inline uint32_t spare_length(const Project& project, const Pattern& p, unsigned step, unsigned n) { // n: its number (issue 93)
+    uint64_t bar = std::max(project.bar_ticks(n), 1u), at = uint64_t(step + 1) * p.q();
     uint64_t length = (at + bar - 1) / bar * bar;
-    if (length > project.max_length() || length <= p.length) return 0;
+    if (length > project.max_length(n) || length <= p.length) return 0;
     return uint32_t(length);
 }
 // The end of the page after the last step: the rest of a part page, else the whole next page.
 inline unsigned spare_page_end(const Pattern& p) { return (p.steps() / bar_steps + 1) * bar_steps; }
 // Where the caret may walk to: the spare steps' end, or the pattern's own steps when it cannot grow.
-inline unsigned spare_end(const Project& project, const Pattern& p) {
-    return spare_length(project, p, p.steps()) ? spare_page_end(p) : p.steps();
+inline unsigned spare_end(const Project& project, const Pattern& p, unsigned n) {
+    return spare_length(project, p, p.steps(), n) ? spare_page_end(p) : p.steps();
 }
 // The caret stands in the spare steps (on Step Edit, while step_cursor still marks the last step).
 inline bool in_spare(const UiState& ui, const Pattern& p) {
@@ -39,7 +39,7 @@ inline unsigned edit_caret(const UiState& ui, const Pattern& p) {
 // The +▸ mark: the caret is on the last page or in the spare steps, and the pattern can grow.
 inline bool spare_mark(const Project& project, const UiState& ui, const Pattern& p) {
     unsigned steps = p.steps(), caret = edit_caret(ui, p);
-    return spare_end(project, p) > steps && caret / bar_steps >= (steps - 1) / bar_steps;
+    return spare_end(project, p, project.tracks[ui.track % track_count].pattern) > steps && caret / bar_steps >= (steps - 1) / bar_steps;
 }
 
 } // namespace rhythmer

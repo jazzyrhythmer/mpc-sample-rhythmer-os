@@ -1,0 +1,14 @@
+{
+  "id": "hush1",
+  "repo": "charlesvestal/schwung-hush1",
+  "tag": "v0.2.8",
+  "url": "https://github.com/charlesvestal/schwung-hush1/releases/download/v0.2.8/hush1-module.tar.gz",
+  "sha256": "06789a33c0e195eb9f23ae3ca803e6597b54ee2a1af8f913a70b37f53b28df7e",
+  "bytes": 107996,
+  "digest_checked": true,
+  "source_commit": "d6066118f15f6e97fba53d2f933fe29a0766dbeb",
+  "dsp_sha256": "bafed5f0dd746b9ad95613d22b06419fe2a4fbd8c631ee250a19a1831feaf000",
+  "name": "HUSH ONE",
+  "parameters": 53,
+  "module_folder": "move-originals/hush1/hush1"
+}

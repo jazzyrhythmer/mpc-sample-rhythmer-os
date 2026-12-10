@@ -21,8 +21,8 @@
 // place bar sits, the audio
 // device's rate and buffer, whether USB-C's main mix follows the main volume knob, and the MPC's recording toggles
 // (Shift + Pad 4 Count-In, Shift + Pad 10 Rec Quantize), what Double Seq puts in the new half and Input Config (Shift + Sample), and Screen Mirror
-// (the screen as a USB webcam, or a network stream on firmware 1.4, drivers/screen_mirror.h, and its size), and File sharing (the card as a network drive,
-// drivers/file_share.h). Kept as key=value lines in the
+// (the screen as a USB webcam, or a network stream on firmware 1.4, drivers/screen_mirror.h, and its size), File sharing (the card as a network drive,
+// drivers/file_share.h), and whether the USB-C port is a USB host (never kept: Off at every start). Kept as key=value lines in the
 // `settings` file next to the projects (with the project to open at start).
 namespace rhythmer {
 
@@ -39,7 +39,7 @@ inline const char* takeover_name(Takeover t) {
 struct Settings {
     enum Row : uint8_t { Palette, PadResponse, PadPressure, PadLights, KnobTakeover, KnobFxTakeover, FaderTakeover, DoubleSeq, CaptureBars, CaptureQuantize,
                          Screen, PlaceBarRow, SampleRate,
-                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Rows };
+                         AudioBuffer, RecallGrabRow, RecallGap, RecallTrimEnd, TakeAutoEnd, AutoEndAfter, SilenceBelow, Mirror, MirrorSize, MirrorRate, PadFade, TapLight, RepeatVelocity, SeqFollow, Font, RecQuantize, UsbVolume, UsbDirect, DirectLevel, Autosave, NotePreview, MuteKind, PluginSkins, UsbOut, FileSharingRow, ScreensaverRow, SeqPads, MuteQuantize, FaderLock, RecallLength, ScreensaverArt, Launch, Sequences, ShelfOrder, UsbPort, UsbDevOut, UsbDevLevel, UsbDevGain, SliceFade, Rows };
     // FEATURES (shell/features.h; Settings' K1): Full shows every page, Basic the stock app's pages plus tracks,
     // plug-ins, the mixer and Song. Full unless the file says Basic: a first install, and a file without the row
     // (from before it, or never saved with a setting changed), start on Full (read()).
@@ -85,6 +85,12 @@ struct Settings {
     static constexpr std::array<uint16_t, 4> fades {{60, 100, 150, 250}};
     uint8_t pad_fade = 1;
     uint32_t fade_ms() const { return fades[pad_fade % fades.size()]; }
+    // Issue 82: how long a one shot's slice or trimmed region fades in and out where it is cut inside its file
+    // (core engine/sampler.h edge_frames), ms, one of slice_fades. 2 ms as before the row; longer for cuts that still
+    // click (bass, DC, noise).
+    static constexpr std::array<uint8_t, 4> slice_fades {{2, 5, 10, 20}};
+    uint8_t slice_fade = 0;
+    unsigned slice_fade_ms() const { return slice_fades[slice_fade % slice_fades.size()]; }
     bool tap_light = true;    // Tap Tempo flashes on the beat while playing
     // Background save (shell/autosave.h, issue 18): On, the project saves itself a moment after the controls rest; Off,
     // only SAVE writes it, and what was not saved can be put back with REVERT or left behind (New, Load, Exit).
@@ -109,6 +115,15 @@ struct Settings {
     // Seq + pad (issue 50): Patterns, Seq held's pads launch the selected track's patterns and Shift + pad a sequence;
     // Sequences, the other way round, for live play (shell/sequences.h). Patterns' own pads stay patterns.
     bool seq_pads_sequences = false;
+    // Launch (shell/launch_at.cpp): Pattern end, while playing a pattern launched by hand takes over as the pattern
+    // playing on its track ends and a sequence as the longest playing ends, on the first bar line at or after that
+    // pass's end (the stock app's); Next bar, on the next bar. A file without the row: Pattern end.
+    bool launch_at_end = true;
+    // Sequences: Off (the default), patterns only: no sequence is in hand, a pattern picked or a mute set by hand is
+    // kept in none, the SEQ hub has no Sequences page and nothing launches a sequence; each track stays on the
+    // pattern it was put on (Track::pattern, in the project). On: sequences as roadmap P5 has them
+    // (shell/sequences.h sequences_on). What a project's sequences keep stays in its file either way.
+    bool sequences = false;
     // The MPC's defaults: Scaled for the knobs and Knob FX, Pickup for the fader. Before parity
     // phase 8 one row, "Knob pickup" (key pickup): off reads as Instant for all three.
     Takeover knob_takeover = Takeover::Scaled, knob_fx_takeover = Takeover::Scaled, fader_takeover = Takeover::Pickup;
@@ -140,6 +155,40 @@ struct Settings {
     static constexpr std::array<int8_t, 9> direct_levels {{-24, -18, -12, -9, -6, -3, 0, 3, 6}}; // dB
     uint8_t direct_level = 6; // 0 dB
     float direct_gain() const { return std::pow(10.0f, float(direct_levels[direct_level % direct_levels.size()]) / 20.0f); }
+    // USB-C port role: 0 off = gadget (peripheral, as the stock app) and 1 on = host. Changed in Settings'
+    // SYSTEM door: and the new role is applied at once (shell/usb_host.cpp).
+    uint8_t usb_port = 0;
+    // The USB DEVICE page (SYSTEM, DEVICES, Push): the audio device in use on the port while it is a USB host, and its
+    // three cards: where the main mix plays (0 the jacks, 1 the device, 2 both), the device's out level after MAIN
+    // VOLUME (-24..+6 dB) and the gain on what it sends in (-24..+24 dB). Kept per device name (usb_dev_kept, the
+    // last eight), so the same device plugged in again finds its levels.
+    static constexpr int usb_level_min = -24, usb_level_max = 6, usb_gain_min = -24, usb_gain_max = 24;
+    struct UsbDevKeep { std::array<char, 40> name {}; uint8_t out = 2; int8_t level = 0, gain = 0; };
+    std::array<char, 40> usb_dev_name {}; // "" while none is in use
+    uint8_t usb_dev_out = 2;
+    int8_t usb_dev_level = 0, usb_dev_gain = 0;
+    std::array<UsbDevKeep, 8> usb_dev_kept {};
+    std::string usb_dev() const { return std::string(usb_dev_name.data()); }
+    float usb_dev_level_gain() const { return std::pow(10.0f, float(usb_dev_level) / 20.0f); }
+    float usb_dev_in_gain() const { return std::pow(10.0f, float(usb_dev_gain) / 20.0f); }
+    // A device in use (its card's name; "" none): its kept cards, else Both, 0 dB, 0 dB.
+    void use_usb_device(const std::string& name) {
+        if (name == usb_dev()) return;
+        std::snprintf(usb_dev_name.data(), usb_dev_name.size(), "%s", name.c_str());
+        usb_dev_out = 2; usb_dev_level = 0; usb_dev_gain = 0;
+        for (const auto& k : usb_dev_kept)
+            if (k.name[0] && name == k.name.data()) { usb_dev_out = k.out % 3; usb_dev_level = k.level; usb_dev_gain = k.gain; }
+    }
+    // The device's cards changed: kept under its name (first in the list; the oldest goes past eight).
+    void keep_usb_device() {
+        if (!usb_dev_name[0]) return;
+        UsbDevKeep now {usb_dev_name, usb_dev_out, usb_dev_level, usb_dev_gain};
+        unsigned at = unsigned(usb_dev_kept.size()) - 1;
+        for (unsigned i = 0; i < usb_dev_kept.size(); ++i)
+            if (!std::string(usb_dev_kept[i].name.data()).compare(usb_dev_name.data())) { at = i; break; }
+        for (unsigned i = at; i > 0; --i) usb_dev_kept[i] = usb_dev_kept[i - 1];
+        usb_dev_kept[0] = now;
+    }
     // Screen Mirror: the screen offered to a computer over USB-C as a webcam, at one of ScreenMirror's sizes, the
     // screen times a whole number (0 320 x 240, 1 640 x 480, 2 1280 x 720, 3 1280 x 960), 30 or 60 fps. Off until
     // asked for: on or off, another size or rate rebinds the USB gadget (about a second without USB audio and MIDI).
@@ -155,6 +204,10 @@ struct Settings {
     // Screensaver art: what bounces, the Rhythmer logo or the selected track's cover (ui/covers.h: its kit's or
     // keygroup's expansion picture); a track without one shows the logo.
     bool saver_cover = false;
+    // The Expansions folder's order (and any folder listed as it, shell/packs.h): 0 Track type (packs holding the
+    // track's kind first, then by name; by name until every pack was read once), 1 Name, 2 Maker (Expansion.xml's
+    // <manufacturer>, then name; packs not read yet by name after them). Issue 105.
+    uint8_t shelf_order = 0;
     uint8_t mirror_size = 3;  // 1280 x 960: the sharpest (1280 x 720 is stretched soft in a Retina window)
     uint8_t mirror_fps = 30;  // 30 or 60
     ScreenMirrorMode mirror_mode() const {
@@ -169,6 +222,10 @@ struct Settings {
     // and the pad of the sample's own pitch (0-15, pad 4), its settings file's SixteenLevelsScale and
     // SixteenLevelsOriginalPad. Written into Settings' text only when not these, so Rhythmer's file has neither.
     uint8_t stock_levels_scale = 0, stock_levels_origin = 3;
+    // The stock app's fader (app_profile stock_fader, shell/stock_fader.h): on, and its target 0-6, its settings file's
+    // AC50FaderProperties.Enabled and .TargetMapping. Written into Settings' text only when not these.
+    bool stock_fader_on = true;
+    uint8_t stock_fader_target = 0;
     // Starred factory sounds, by engine (EngineKind's order), for the Sounds page's FAVOURITES.
     static constexpr unsigned engines = 11, sounds = 256; // a row per EngineKind (MIDI the eighth, PLUGIN the ninth, KEYGROUP the tenth, AUDIO the eleventh)
     std::array<std::bitset<sounds>, engines> favourites {};
@@ -194,7 +251,7 @@ struct Settings {
                                     "Fader takeover", "Double Seq", "Capture bars", "Capture quantize", "Brightness", "Place bar", "Sample rate", "Audio buffer", "Recall grab", "Recall gap",
                                     "Recall trim end", "Take auto end", "Auto end after", "Silence below", "Screen mirror", "Resolution", "Frame rate",
                                     "Pad fade", "Tap Tempo light", "Repeat velocity", "Follow", "Font", "Rec quantize", "USB volume",
-                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art"};
+                                    "USB-C in", "Direct level", "Autosave", "Note preview", "Mute", "Plug-in screens", "USB out", "File sharing", "Screensaver", "Seq + pad", "Mute quantize", "Fader lock", "Recall length", "Screensaver art", "Launch", "Sequences", "Expansions", "USB host", "Out to", "Out level", "In gain", "Slice fade"};
         return names[row % Rows];
     }
     std::string value_text(unsigned row) const {
@@ -234,11 +291,15 @@ struct Settings {
         case MirrorSize: { auto m = mirror_mode(); return std::to_string(m.width) + " x " + std::to_string(m.height); }
         case MirrorRate: return std::to_string(mirror_mode().fps) + " fps";
         case PadFade: return std::to_string(fade_ms()) + " ms";
+        case SliceFade: return std::to_string(slice_fade_ms()) + " ms";
         case TapLight: return tap_light ? "On" : "Off";
         case Autosave: return autosave ? "On" : "Off";
         case NotePreview: return note_preview ? "On" : "Off";
         case MuteKind: return note_mutes ? "Notes" : "Audio";
         case MuteQuantize: return mute_quantize ? "On" : "Off";
+        case Launch: return launch_at_end ? "Pattern end" : "Next bar";
+        case Sequences: return sequences ? "On" : "Off";
+        case ShelfOrder: { static const char* orders[] {"Track type", "Name", "Maker"}; return orders[shelf_order % 3]; }
         case FaderLock: return fader_lock ? "On" : "Off";
         case SeqPads: return seq_pads_sequences ? "Sequences" : "Patterns";
         case PluginSkins: return plugin_skins ? "On" : "Off";
@@ -255,6 +316,10 @@ struct Settings {
             return wait ? std::to_string(wait) + " min" : std::string("Off");
         }
         case DirectLevel: { int db = direct_levels[direct_level % direct_levels.size()]; return (db > 0 ? "+" : "") + std::to_string(db) + " dB"; }
+        case UsbPort: return usb_port == 1 ? "On" : "Off";
+        case UsbDevOut: return usb_dev_out % 3 == 0 ? std::string("Jacks") : usb_dev_out % 3 == 2 ? std::string("Both") : usb_dev_name[0] ? usb_dev() : std::string("Device");
+        case UsbDevLevel: return (usb_dev_level > 0 ? "+" : "") + std::to_string(usb_dev_level) + " dB";
+        case UsbDevGain: return (usb_dev_gain > 0 ? "+" : "") + std::to_string(usb_dev_gain) + " dB";
         default: return std::to_string(screen) + " %";
         }
     }
@@ -287,11 +352,15 @@ struct Settings {
         case MirrorSize: mirror_size = uint8_t(step_in(mirror_size % ScreenMirror::size_count, ScreenMirror::size_count, way)); break;
         case MirrorRate: mirror_fps = way < 0 ? 30 : 60; break;
         case PadFade: pad_fade = uint8_t(step_in(pad_fade % fades.size(), unsigned(fades.size()), way)); break;
+        case SliceFade: slice_fade = uint8_t(step_in(slice_fade % slice_fades.size(), unsigned(slice_fades.size()), way)); break;
         case TapLight: tap_light = !tap_light; break;
         case Autosave: autosave = !autosave; break;
         case NotePreview: note_preview = !note_preview; break;
         case MuteKind: note_mutes = !note_mutes; break;
         case MuteQuantize: mute_quantize = !mute_quantize; break;
+        case Launch: launch_at_end = !launch_at_end; break;
+        case Sequences: sequences = !sequences; break;
+        case ShelfOrder: shelf_order = uint8_t(step_in(shelf_order % 3u, 3, way)); break;
         case FaderLock: fader_lock = !fader_lock; break;
         case SeqPads: seq_pads_sequences = !seq_pads_sequences; break;
         case PluginSkins: plugin_skins = !plugin_skins; break;
@@ -305,6 +374,15 @@ struct Settings {
         case ScreensaverArt: saver_cover = !saver_cover; break;
         case ScreensaverRow: screensaver = uint8_t(step_in(screensaver % screensaver::minutes.size(), unsigned(screensaver::minutes.size()), way)); break;
         case DirectLevel: direct_level = uint8_t(step_in(direct_level % direct_levels.size(), unsigned(direct_levels.size()), way)); break;
+        case UsbDevOut: usb_dev_out = uint8_t(step_in(usb_dev_out % 3u, 3, way)); break;
+        case UsbDevLevel: usb_dev_level = int8_t(std::clamp(int(usb_dev_level) + (way < 0 ? -1 : 1), usb_level_min, usb_level_max)); break;
+        case UsbDevGain: usb_dev_gain = int8_t(std::clamp(int(usb_dev_gain) + (way < 0 ? -1 : 1), usb_gain_min, usb_gain_max)); break;
+        case UsbPort: {
+            // Allow the new value to roll around - use choices() to find the number of options
+            int n_choices = choices(row);
+            usb_port = ((int(usb_port) + way) % n_choices + n_choices) % n_choices;
+            break;
+        }
         default: break;
         }
     }
@@ -315,7 +393,7 @@ struct Settings {
         case Palette: return unsigned(ui::palettes.size());
         case Font: return ui::face_choices;
         case PadResponse: return 4;
-        case PadLights: case CaptureQuantize: case SeqFollow: return 3;
+        case PadLights: case CaptureQuantize: case SeqFollow: case ShelfOrder: return 3;
         case KnobTakeover: case KnobFxTakeover: case FaderTakeover: return unsigned(Takeover::Count);
         case CaptureBars: return unsigned(capture_lengths.size());
         case Screen: return 9;
@@ -330,7 +408,12 @@ struct Settings {
         case SilenceBelow: return SamplingPrefs::silence_count;
         case MirrorSize: return ScreenMirror::size_count;
         case PadFade: return unsigned(fades.size());
+        case SliceFade: return unsigned(slice_fades.size());
         case DirectLevel: return unsigned(direct_levels.size());
+        case UsbPort: return 2;
+        case UsbDevOut: return 3;
+        case UsbDevLevel: return unsigned(usb_level_max - usb_level_min + 1);
+        case UsbDevGain: return unsigned(usb_gain_max - usb_gain_min + 1);
         default: return row < Rows ? 2 : 1; // On / Off, and the two-way rows
         }
     }
@@ -362,11 +445,15 @@ struct Settings {
         case MirrorSize: return mirror_size % ScreenMirror::size_count;
         case MirrorRate: return mirror_fps == 60;
         case PadFade: return pad_fade % fades.size();
+        case SliceFade: return slice_fade % slice_fades.size();
         case TapLight: return tap_light;
         case Autosave: return autosave;
         case NotePreview: return note_preview;
         case MuteKind: return note_mutes;
         case MuteQuantize: return mute_quantize;
+        case Launch: return launch_at_end;
+        case Sequences: return sequences;
+        case ShelfOrder: return shelf_order % 3u;
         case FaderLock: return fader_lock;
         case SeqPads: return seq_pads_sequences;
         case PluginSkins: return plugin_skins;
@@ -380,6 +467,10 @@ struct Settings {
         case ScreensaverArt: return saver_cover;
         case ScreensaverRow: return screensaver % screensaver::minutes.size();
         case DirectLevel: return direct_level % direct_levels.size();
+        case UsbPort: return usb_port % 2u;
+        case UsbDevOut: return usb_dev_out % 3u;
+        case UsbDevLevel: return unsigned(usb_dev_level - usb_level_min);
+        case UsbDevGain: return unsigned(usb_dev_gain - usb_gain_min);
         default: return 0;
         }
     }
@@ -412,11 +503,15 @@ struct Settings {
         case MirrorSize: mirror_size = uint8_t(n); break;
         case MirrorRate: mirror_fps = n ? 60 : 30; break;
         case PadFade: pad_fade = uint8_t(n); break;
+        case SliceFade: slice_fade = uint8_t(n % slice_fades.size()); break;
         case TapLight: tap_light = n; break;
         case Autosave: autosave = n; break;
         case NotePreview: note_preview = n; break;
         case MuteKind: note_mutes = n; break;
         case MuteQuantize: mute_quantize = n; break;
+        case Launch: launch_at_end = n; break;
+        case Sequences: sequences = n; break;
+        case ShelfOrder: shelf_order = uint8_t(n % 3); break;
         case FaderLock: fader_lock = n; break;
         case SeqPads: seq_pads_sequences = n; break;
         case PluginSkins: plugin_skins = n; break;
@@ -430,6 +525,10 @@ struct Settings {
         case ScreensaverArt: saver_cover = n; break;
         case ScreensaverRow: screensaver = uint8_t(n); break;
         case DirectLevel: direct_level = uint8_t(n); break;
+        case UsbPort: usb_port = uint8_t(n); break;
+        case UsbDevOut: usb_dev_out = uint8_t(n % 3); break;
+        case UsbDevLevel: usb_dev_level = int8_t(std::clamp(int(n) + usb_level_min, usb_level_min, usb_level_max)); break;
+        case UsbDevGain: usb_dev_gain = int8_t(std::clamp(int(n) + usb_gain_min, usb_gain_min, usb_gain_max)); break;
         default: break;
         }
     }
@@ -466,13 +565,13 @@ struct Settings {
     std::string text() const {
         std::ostringstream out;
         // pickup= stays for the builds before parity phase 8, which know only that.
-        out << "features=" << int(full_features) << "\nlessons=" << int(lessons_done) << "\nusage_log=" << int(usage_log) << "\npad_response=" << int(pad_response) << "\npad_lights=" << int(pad_lights) << "\npad_fade=" << int(pad_fade) << "\ntap_light=" << int(tap_light) << "\nautosave=" << int(autosave)
+        out << "features=" << int(full_features) << "\nlessons=" << int(lessons_done) << "\nusage_log=" << int(usage_log) << "\npad_response=" << int(pad_response) << "\npad_lights=" << int(pad_lights) << "\npad_fade=" << int(pad_fade) << "\nslice_fade=" << int(slice_fade) << "\ntap_light=" << int(tap_light) << "\nautosave=" << int(autosave)
             << "\npickup=" << int(knob_takeover != Takeover::Instant) << "\nknob_takeover=" << int(knob_takeover)
             << "\nknob_fx_takeover=" << int(knob_fx_takeover) << "\nfader_takeover=" << int(fader_takeover) << "\nfader_lock=" << int(fader_lock)
             << "\nscreen=" << int(screen) << "\npalette=" << int(palette) << "\nfont=" << int(font) << "\nplace_bar=" << int(place_bottom) << "\ncount_in=" << int(count_in) << "\nrec_quantize=" << int(rec_quantize)
             << "\nzero_snap=" << int(zero_snap) << "\nslice_play=" << int(slice_play) << "\nslice_pattern=" << int(slice_pattern) << "\nchop_mode=" << int(chop_mode) << "\nchop_preview=" << int(chop_preview) << "\nstems_best=" << int(stems_best) << "\npreview=" << int(preview) << "\npreview_level=" << int(preview_level) << "\ndouble_copies=" << int(double_copies) << "\nclick=" << int(click) << "\nclick_level=" << int(click_level)
             << "\ncapture_bars=" << int(capture_bars) << "\ncapture_quantize=" << int(capture_quantise)
-            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
+            << "\nresponse_before=" << int(response_before) << "\npressure=" << int(pressure) << "\nrepeat_pressure=" << int(repeat_pressure) << "\nseq_follow=" << int(seq_follow) << "\nnote_preview=" << int(note_preview) << "\nnote_mutes=" << int(note_mutes) << "\nmute_quantize=" << int(mute_quantize) << "\nlaunch_end=" << int(launch_at_end) << "\nsequences=" << int(sequences) << "\nseq_pads=" << int(seq_pads_sequences) << "\nplugin_skins=" << int(plugin_skins)
             << "\ninput_source=" << int(input.source) << "\nmonitor=" << int(input.monitor) << "\nmonitor_before_mic=" << int(input.before_mic) << "\nthreshold=" << int(input.threshold)
             << "\nrec_length=" << int(input.length) << "\nrec_fx=" << int(input.fx) << "\nrec_gain=" << int(input.gain)
             << "\ninput_track=" << int(input.track) << "\ninput_tap=" << int(input.post)
@@ -481,10 +580,14 @@ struct Settings {
             << "\nsilence_db=" << sampling.silence_db()
             << "\naudio_rate=" << audio_rate << "\naudio_periods=" << int(audio_periods) << "\nusb_volume=" << int(usb_full) << "\nusb_direct=" << int(usb_direct) << "\nusb_out=" << int(usb_submixes) << "\ndirect_level=" << int(direct_level)
             << "\nscreen_mirror=" << int(mirror) << "\nmirror_size=" << int(mirror_size) << "\nmirror_fps=" << int(mirror_fps)
-            << "\nfile_sharing=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover)
+            << "\nfile_sharing=" << int(file_sharing) << "\nscreensaver=" << int(screensaver) << "\nscreensaver_art=" << int(saver_cover) << "\nshelf_order=" << int(shelf_order)
             << "\nscale_keys=" << int(scale_keys) << '\n';
         if (stock_levels_scale) out << "stock_levels_scale=" << int(stock_levels_scale) << '\n';
         if (stock_levels_origin != 3) out << "stock_levels_origin=" << int(stock_levels_origin) << '\n';
+        if (!stock_fader_on) out << "stock_fader_on=0\n";
+        if (stock_fader_target) out << "stock_fader_target=" << int(stock_fader_target) << '\n';
+        for (const auto& k : usb_dev_kept) // usb_device=OUT,LEVEL,GAIN,NAME (the name last: it may hold commas)
+            if (k.name[0]) out << "usb_device=" << int(k.out) << ',' << int(k.level) << ',' << int(k.gain) << ',' << k.name.data() << '\n';
         write_midi_config(out, midi);
         for (unsigned e = 0; e < engines; ++e) {
             if (favourites[e].none()) continue;
@@ -514,6 +617,7 @@ struct Settings {
             else if (key == "usage_log") usage_log = value != 0;
             else if (key == "pad_response") pad_response = uint8_t(std::clamp(value, 0, 3));
             else if (key == "pad_lights") pad_lights = uint8_t(std::clamp(value, 0, 2));
+            else if (key == "slice_fade") slice_fade = uint8_t(std::clamp(value, 0, int(slice_fades.size()) - 1));
             else if (key == "pad_fade") pad_fade = uint8_t(std::clamp(value, 0, int(fades.size()) - 1));
             else if (key == "tap_light") tap_light = value != 0;
             else if (key == "autosave") autosave = value != 0;
@@ -528,6 +632,8 @@ struct Settings {
             else if (key == "note_preview") note_preview = value != 0;
             else if (key == "note_mutes") note_mutes = value != 0;
             else if (key == "mute_quantize") { mute_quantize = value != 0; mute_row = true; }
+            else if (key == "launch_end") launch_at_end = value != 0;
+            else if (key == "sequences") sequences = value != 0;
             else if (key == "seq_pads") seq_pads_sequences = value != 0;
             else if (key == "plugin_skins") plugin_skins = value != 0;
             else if (key == "screen") screen = uint8_t(std::clamp(value, 20, 100));
@@ -574,12 +680,26 @@ struct Settings {
             else if (key == "audio_periods") { audio_periods = uint8_t(std::clamp(value, 2, 8)); audio_periods = buffers[size_t(buffer_index())]; }
             else if (key == "screen_mirror") mirror = value != 0;
             else if (key == "file_sharing") file_sharing = value != 0;
+            else if (key == "usb_device") { // usb_device=OUT,LEVEL,GAIN,NAME, newest first
+                int o = 2, l = 0, g = 0, used = 0;
+                if (std::sscanf(line.c_str() + eq + 1, "%d,%d,%d,%n", &o, &l, &g, &used) < 3 || !used) continue;
+                for (auto& k : usb_dev_kept) {
+                    if (k.name[0]) continue;
+                    std::snprintf(k.name.data(), k.name.size(), "%s", line.c_str() + eq + 1 + used);
+                    k.out = uint8_t(std::clamp(o, 0, 2)); k.level = int8_t(std::clamp(l, usb_level_min, usb_level_max));
+                    k.gain = int8_t(std::clamp(g, usb_gain_min, usb_gain_max));
+                    break;
+                }
+            }
             else if (key == "screensaver_art") saver_cover = value != 0;
+            else if (key == "shelf_order") shelf_order = uint8_t(std::clamp(value, 0, 2));
             else if (key == "screensaver") screensaver = uint8_t(std::clamp(value, 0, int(screensaver::minutes.size()) - 1));
             else if (key == "mirror_size") mirror_size = uint8_t(std::clamp(value, 0, int(ScreenMirror::size_count) - 1)); // 1920 x 1440 and up: 1280 x 960
             else if (key == "mirror_fps") mirror_fps = value >= 60 ? 60 : 30;
             else if (key == "scale_keys") scale_keys = value != 0;
             else if (key == "stock_levels_scale") stock_levels_scale = uint8_t(std::clamp(value, 0, 18));
+            else if (key == "stock_fader_on") stock_fader_on = value != 0;
+            else if (key == "stock_fader_target") stock_fader_target = uint8_t(std::clamp(value, 0, 6));
             else if (key == "stock_levels_origin") stock_levels_origin = uint8_t(std::clamp(value, 0, 15));
             else if (read_midi_config(midi, key, value)) {}
             else if (key.rfind("favourites", 0) == 0) { // favourites3=0,4,12

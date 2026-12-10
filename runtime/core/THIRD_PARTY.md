@@ -43,3 +43,12 @@ and Prettify, from `include/rapidjson/internal/dtoa.h`, `diyfp.h`,
 number as the MPC Sample app's RapidJSON writer does. RapidJSON: Copyright
 (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip, MIT. Its notice is
 kept in the file.
+
+## DSPFilters
+
+The Vintage filters in `src/melodee/engine/stock_akai.cpp` (AkaiCascade and
+AkaiSection: the Chebyshev II low pass, the low-pass transform, the cascade,
+the RBJ low pass and band shelf, the direct form II) follow Vinnie Falco's
+DSPFilters (https://github.com/vinniefalco/DSPFilters), which the stock MPC
+Sample app's insert-effect library builds them with. DSPFilters: Copyright
+(c) 2009 by Vinnie Falco, MIT. Its notice is kept in the file.

@@ -95,6 +95,7 @@ void trade_tracks(Context& c, unsigned a, unsigned b) {
                       records.end());
     }
     std::swap(c.chain_queued[a], c.chain_queued[b]);
+    std::swap(c.chain_queued_start[a], c.chain_queued_start[b]);
     c.free_retired();
     send_track(c, a);
     send_track(c, b);
@@ -167,7 +168,7 @@ void clear_track(Context& c, unsigned t) {
     auto next = std::make_unique<TrackState>();
     next->track.mix = c.project.tracks[t].mix; // the strip stays, and its colour (issue 69)
     next->track.colour = c.project.tracks[t].colour;
-    for (auto& p : next->patterns) p.length = c.project.bar_ticks();
+    for (unsigned n = 0; n < pattern_count; ++n) next->patterns[n].length = c.project.bar_ticks(n);
     restore_track(c, t, *next);
     edit.track_after = std::move(next);
     c.notice(name + " cleared");

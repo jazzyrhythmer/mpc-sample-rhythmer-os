@@ -67,16 +67,23 @@ private:
     // App::midi_output()'s view of the MIDI thread's ports and the sync line.
     class Output : public MidiOutput {
     public:
-        Output(HardwareMidi& midi, ClockIo& clock) : midi(midi), clock(clock) {}
+        Output(HardwareMidi& midi, ClockIo& clock, SurfaceLights& lights) : midi(midi), clock(clock), lights(lights) {}
         const std::vector<MidiPortInfo>& ports() const override { return external; }
         bool send(const std::string& address, const MidiPacket& packet) override;
-        bool sync(bool high) override { return clock.output(high); }
+        bool sync(bool high) override {
+            bool line = clock.output(high);
+            if (!midi.has_surface()) return line;
+            lights.sync_out(high); synced = true; // sent after App::midi_output() returns
+            return true;
+        }
+        bool synced = false;
         void wake_at(Clock::time_point at) override { if (at < wake) wake = at; }
         void refresh(); // each pass: the external ports open now, when they changed
         Clock::time_point wake = Clock::time_point::max();
     private:
         HardwareMidi& midi;
         ClockIo& clock;
+        SurfaceLights& lights;
         std::vector<MidiPortInfo> external;
         unsigned seen = ~0u; // HardwareMidi::generation() last copied
     };
@@ -98,7 +105,7 @@ private:
     ClockIo clock;
     PowerButton power;
     SurfaceLights lights;
-    Output output {midi, clock}; // MIDI thread: App::midi_output()
+    Output output {midi, clock, lights}; // MIDI thread: App::midi_output()
 
     // Surface diagnostics; the MIDI thread queues packets, the service thread keeps them.
     MidiQueue<256, MidiPacket> surface_events;

@@ -19,6 +19,7 @@
 #include "rhythmer/model/slice_hits.h"
 #include "rhythmer/shell/autosave.h"
 #include "rhythmer/shell/card_paths.h"
+#include "rhythmer/shell/project_samples.h"
 #include "rhythmer/shell/sampler_map.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/bindings.h"
@@ -159,8 +160,8 @@ bool Shell::light_show_pass(SurfaceLights& lights, uint32_t now) {
     ShowClock clock;
     clock.now = now;
     clock.playing = host.playing();
-    clock.bar_beats = std::max(1u, unsigned(project_->time_signature().beats));
-    if (clock.playing) clock.beats = double(host.ticks()) / std::max(1u, project_->beat_ticks());
+    clock.bar_beats = std::max(1u, unsigned(project_->time_signature(ui_.lead_pattern).beats));
+    if (clock.playing) clock.beats = double(host.ticks()) / std::max(1u, project_->beat_ticks(ui_.lead_pattern));
     else clock.beats = double(now) * tempo_now.load(std::memory_order_relaxed) / 600000.0; // tenths of a BPM
     clock.meters = meter_reads.at(now, false, [&](unsigned side) { return host.out_level(side); });
     clock.level = {host.out_level(0), host.out_level(1)};
@@ -229,6 +230,8 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 ref.one_key_zones = one_key && zone_key_count(ref) >= 2;
                 ref.streamed = shown.streamed;
                 if (ref.root == root_unread) ref.root = ref.instrument() ? root_none : library_->root_of(n, ref.path); // once, then kept
+                if (ref.root >= 0 && ref.cents == cents_unread && library_->root_of(n, ref.path) >= 0) // a project from before cents were kept
+                    ref.cents = library_->cents_of(n, ref.path);
             }
         ui_.files_count = uint16_t(std::min<size_t>(sample_browser_files(library_->files(), ui_.break_browse).size(), 0xffff));
         if (ui_.files_cursor >= ui_.files_count) ui_.files_cursor = uint16_t(ui_.files_count ? ui_.files_count - 1 : 0); // a row deleted: the last one left
@@ -272,6 +275,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             } else if (project_read_error.empty()) {
                 for (auto& t : project->tracks) upgrade_params(t.engine, version, t.params); // older files: pad expression at its defaults
                 samples_on_card_now(*project, loaded->card); // saved on another card: its files at the same place on this one
+                if (!loaded->imported) samples_in_project_now(*project, loaded->path); // issue 90: from its own folder, moved with it
                 if (!context_.kit_from.empty() && context_.kit_from == loaded->path) // Load Kit: only its kit, onto the selected track
                     context_.load_kit(*project, std::filesystem::path(loaded->path).stem().string());
                 else if (loaded->imported) { // not saved yet: the .xpj stays as it is (its takes wait beside the projects)
@@ -287,6 +291,9 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
                 else {
                     if (!loaded->recovery) store_->dismiss_recovery();
                     context_.switch_to(*project, *bank, loaded->recovery&&!loaded->media.empty()?loaded->media:loaded->path, &plugin_states, &prints);
+                    if (!loaded->stock && !loaded->recovery)
+                        if (auto missing = missing_samples(context_.project); !missing.empty())
+                            store_->relink(loaded->path, std::move(missing));
                     context_.temp_serial = loaded->serial;
                     context_.stock_empty = loaded->empty_pads;
                     read_jams(loaded->bytes, context_.jams); context_.publish_jams();
@@ -298,7 +305,10 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             } else context_.notice(loaded->note.empty()?project_read_error:loaded->note);
             if (context_.kit_from == loaded->path && loaded->missing.empty()) context_.kit_from.clear();
         }
-        if (auto note = store_->take_note()) context_.notice(*note); // an MPC 3 export's outcome
+        if (auto note = store_->take_note()) context_.notice(*note); // an MPC 3 or Live Set export's outcome
+        if (auto relinked = store_->take_relinked(); relinked && relinked->project == context_.project_path) context_.relink_samples(relinked->found, relinked->missing);
+        if (!start_seen) start_seen = now ? now : 1;
+        if (ui_.starting && (!store_->start_waits() || now - start_seen >= start_most_ms)) ui_.starting = false;
         if (leave_after_save >= 0 && int(store_->saves()) >= leave_after_save && !context_.save_pending && !(library_ && library_->loops_busy())) { // loop files too
             if (!off_after_save) leave.store(true);
             else if (!ui_.exit_saved) { ui_.exit_saved = true; off_saved_at = now; } // the sheet says it is saved, then off
@@ -336,7 +346,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         ProjectStore::View v;
         store_->view(v);
         if (v.settings_read) {
-            ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind();
+            ui_.settings.read(v.settings); settings_loaded = true; context_.send_click(); context_.send_repeat_velocity(); context_.send_mute_kind(); context_.send_slice_fade();
             if (ui_.settings.usage_log) context_.usage.start(now, (long long)std::time(nullptr), rhythmer_version(), ui_.settings.full_features);
             // A first install (no settings file, so no project to resume): the first project starts with the MPC's
             // factory kit on track 1, as NEW gives (shell/lesson.h), so the pads play at once.
@@ -360,7 +370,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         unsigned slot = context_.slots_waiting.front();
         follow_moved_sample(*project_, slot, *library_);
         const auto& ref = project_->samples[slot % sample_slots];
-        if (ref.used() && !library_->load(slot, ref.path, ref.root == root_unread)) break;
+        if (ref.used() && !library_->load(slot, ref.path, ref.root == root_unread || (ref.root >= 0 && ref.cents == cents_unread))) break;
         context_.slots_waiting.erase(context_.slots_waiting.begin());
     }
     // After a switch, every sample slot loads again (or empties), a few each pass. A slot the project leaves empty
@@ -370,7 +380,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
         follow_moved_sample(*project_, slot, *library_);
         const auto& ref = project_->samples[slot];
         bool real = ref.used() && ref.path[0] == '/';
-        if ((real || library_->held(slot)) && !library_->load(slot, real ? ref.path : "", real && ref.root == root_unread)) break;
+        if ((real || library_->held(slot)) && !library_->load(slot, real ? ref.path : "", real && (ref.root == root_unread || (ref.root >= 0 && ref.cents == cents_unread)))) break;
         if (real && !project_->chops[slot].unwritten) project_->chops.edit(slot) = read_mpc_slices(ref.path); // the file's slices are its chop (an older project's waits to be written)
         ++context_.samples_to_load;
     }
@@ -467,7 +477,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             motion_now.store(uint32_t(shown.motion.size()), std::memory_order_relaxed); // the pattern's Motion points (roadmap P1)
             if (ui_.page == PageId::Roll) { // the view as the page draws it
                 UiState roll = ui_;
-                roll_follow(shown, roll);
+                roll_follow(shown, roll, roll_lane(context_.track()));
                 roll_key_now.store(roll.roll_key, std::memory_order_relaxed);
                 roll_focus_now.store(roll_focus(shown, roll, roll_lane(context_.track())) >= 0 ? 1 : 0, std::memory_order_relaxed);
                 roll_view_now.store(roll_first(shown, roll), std::memory_order_relaxed);
@@ -475,7 +485,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
             }
             sheet_now.store(ui_.sheet_open ? 1 : 0, std::memory_order_relaxed);
         }
-        auto sig = project_->time_signature();
+        auto sig = project_->time_signature(t.pattern);
         signature_now.store(sig.beats * 100u + sig.unit, std::memory_order_relaxed);
         pad_sample.store(pad.sample, std::memory_order_relaxed);
         { // phase 4: the last pad's Sample Mode switches, gain, link and filter; 16 Levels' type
@@ -724,7 +734,7 @@ void Shell::lights(SurfaceLights& lights, uint32_t now) {
     if (ui.rec_armed || (ui.recording && host.count_in())) set(B::SeqRecord, (now / 250) % 2 ? L::Bright : L::Dim);
     else on(B::SeqRecord, ui.recording);
     // Tap Tempo flashes on the beat while playing.
-    unsigned beat = project.beat_ticks();
+    unsigned beat = project.beat_ticks(ui.lead_pattern); // the beats in play (issue 93)
     on(B::TapTempo, ui.settings.tap_light && playing && ticks % beat < beat / 3); // Settings > LIGHTS > Tap Tempo light
     on(B::Mute, ui.mute_mode());           // bright while mute mode is on, latched or held
     on(B::PadBank, tracks_on_pads(ui) || ui.page == PageId::Mixer); // held, a track copy under way, or the mixer: the pads pick tracks

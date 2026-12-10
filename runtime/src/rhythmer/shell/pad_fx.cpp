@@ -11,6 +11,7 @@
 #include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/context.h"
 #include <algorithm>
+#include <cstring>
 
 namespace rhythmer {
 using Type = Command::Type;
@@ -45,7 +46,9 @@ void Context::sync_live() {
     }
 }
 
-void Context::punch_pad(unsigned pad, bool down) {
+// Under stock_pad_fx() a punch's depth is 0..127 (EngineHost::punch_depth_of): the press's velocity, then the pad's
+// pressure, as the stock app's amount; elsewhere 0..100, K1's depth.
+void Context::punch_pad(unsigned pad, bool down, uint8_t velocity) {
     int kind = punch_on_pad(project.punch_bank, pad);
     if (kind < 0) return;
     int at = ui.engaged_at(kind);
@@ -53,9 +56,10 @@ void Context::punch_pad(unsigned pad, bool down) {
         ui.punch_selected = int8_t(kind);
         if (at >= 0) { ui.engaged[size_t(at)].pad = int8_t(pad); return; } // latched already: pressed again, it is selected
         if (ui.engaged_count == UiState::engaged_capacity) return;
-        ui.engaged[ui.engaged_count++] = {int8_t(kind), int8_t(pad), false, project.punch_depth};
+        uint8_t depth = stock_pad_fx() ? uint8_t(velocity ? std::min<unsigned>(velocity, 127) : 127) : project.punch_depth;
+        ui.engaged[ui.engaged_count++] = {int8_t(kind), int8_t(pad), false, depth};
         sync_live();
-        begin_punch(unsigned(kind), punch_target_now(), project.punch_depth); // Seq Record into the song: the newest punch
+        begin_punch(unsigned(kind), punch_target_now(), depth); // Seq Record into the song: the newest punch
         return;
     }
     if (at < 0) return;
@@ -72,9 +76,10 @@ void Context::latch_punch() {
     int at = ui.punch_selected >= 0 ? ui.engaged_at(ui.punch_selected) : -1;
     if (at < 0 && stock_pad_fx() && ui.punch_selected >= 0 && ui.engaged_count < UiState::engaged_capacity) {
         // The stock app's: B1 latches the effect in hand whether it is held or not (at the depth K1 of Rhythmer's sets).
-        ui.engaged[ui.engaged_count++] = {ui.punch_selected, -1, true, project.punch_depth};
+        uint8_t depth = uint8_t(project.punch_depth * 127 / 100);
+        ui.engaged[ui.engaged_count++] = {ui.punch_selected, -1, true, depth};
         sync_live();
-        begin_punch(unsigned(ui.punch_selected), punch_target_now(), project.punch_depth);
+        begin_punch(unsigned(ui.punch_selected), punch_target_now(), depth);
         return;
     }
     if (at < 0) { notice("Hold a punch, then Latch"); return; }
@@ -130,7 +135,11 @@ bool Context::punch_pressure(unsigned pad, uint8_t value) {
     for (unsigned n = 0; n < ui.engaged_count; ++n) {
         auto& e = ui.engaged[n];
         if (e.pad != int(pad)) continue;
-        e.depth = uint8_t(value * project.punch_depth / 127); // pressure up to K1's depth; latched, it keeps the last
+        // Latched, it keeps the depth it had: a finger lifting off sends falling pressure down to 0 before the pad lets
+        // go, which left a latched punch silent with LATCH lit (issue 122).
+        if (e.latched) return true;
+        e.depth =stock_pad_fx() ? std::min<uint8_t>(value, 127) // the stock app's: the pressure itself
+                                 : uint8_t(value * project.punch_depth / 127); // pressure up to K1's depth
         for (unsigned n = ui.span_count; n-- > 0;) { // the span heard keeps the deepest (pad-fx C)
             auto& span = ui.spans[n];
             if (span.kind != uint8_t(e.kind) || span.until) continue;
@@ -149,12 +158,20 @@ bool Context::punch_pressure(unsigned pad, uint8_t value) {
     return false;
 }
 
+// The stock app's value n of effect mpc to the engine's stock Pad FX (EngineHost::use_stock_pad_fx).
+void Context::send_stock_pad_fx(unsigned mpc, unsigned n) {
+    Command c {Type::StockPadFxValue, 0, uint8_t(n), uint16_t(mpc)};
+    std::memcpy(&c.position, &project.stock_pad_fx.values[mpc][n], sizeof c.position);
+    send(c);
+}
+
 void Context::set_pad_fx_param(unsigned mpc, unsigned n, int value) {
     if (mpc >= 16 || n >= punch_params) return;
     if (stock_pad_fx() && n < 3) { // the stock app's: `value` its knob's 0..127, kept as its 0..1, Rhythmer's value from it
         auto& fx = project.stock_pad_fx;
         fx.on = true;
         fx.values[mpc][n] = stock_pad_fx_from_knob(mpc, n, value);
+        send_stock_pad_fx(mpc, n);
         value = stock_pad_fx_value(mpc, n, fx.values[mpc][n]);
     }
     const auto& pi = mpc_pad_fx(mpc).params[n];

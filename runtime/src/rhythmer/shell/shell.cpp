@@ -3,6 +3,7 @@
 #include "rhythmer/model/chord_gen_access.h"
 #include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/shell.h"
+#include "rhythmer/shell/screen_view.h"
 #include "rhythmer/shell/stock_seq.h"
 #include "rhythmer/shell/features.h"
 #include "rhythmer/crash_log.h"
@@ -129,6 +130,18 @@ void Shell::midi_panic(uint32_t now) {
     ++context_.heavy_serial;
     context_.now = now;
     context_.midi_panic();
+}
+
+void Shell::usb_host_answer(UsbHost::Answer answer, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    context_.now = now;
+    context_.usb_host_answer(answer);
+}
+
+void Shell::usb_cards(const std::vector<std::string>& names, uint32_t now) {
+    std::lock_guard<std::mutex> guard(lock);
+    context_.now = now;
+    context_.usb_cards(names);
 }
 
 void Shell::midi_lost() {
@@ -367,7 +380,7 @@ void Shell::press(Button b, bool pressed) {
     if (new_track_lock(context_, b, pressed)) return; // an empty track in hand: made or left first (shell/new_track.h)
     if (ui.name.open()) { // the Name sheet takes the controls it uses; Play and Stop still work
         if (!pressed) { if (b == Button::TapTempo) tap.down = false; let_go(context_, b); return; }
-        if (stock_record() && ui.name.target == NameTarget::Sample) { // the stock app's Save Sample (shell/name_entry.h stock_*)
+        if (stock_record() && (ui.name.target == NameTarget::Sample || ui.name.place)) { // the stock app's Save Sample and Save sheet (shell/name_entry.h stock_*)
             switch (b) {
             case Button::TopLeft: context_.cancel_name(); return;
             case Button::TopMiddle: if (ui.shift) { ui.shift_used = true; ui.name.clear(); } else ui.name.stock_erase(); return; // Shift: Erase All
@@ -702,6 +715,7 @@ void Shell::pot(unsigned n, int position, bool syncing) {
     }
     check_pickup(n, b);
     ui_.turning = int8_t(n); ui_.turned_at = context_.now; ui_.last_pot = int8_t(n); ui_.last_pot_shift = ui_.shift;
+    ui_.last_pot_page = ui_.page;
     if (ui_.shift) ui_.shift_used = true;
     if (ui_.ask != UiState::Ask::None) return; // a question open: the pots wait
     if (ui_.erase && b.kind == Binding::Kind::KnobParam) { // Erase + pot on Knob FX's cards: back to the effect's initial value
@@ -769,7 +783,7 @@ void Shell::wheel(int delta) {
     if (ui_.ask == UiState::Ask::Flatten) { ui_.ask_target = std::clamp<int32_t>(ui_.ask_target + delta, 0, flatten_tail_max); return; } // the tail
     if (ui_.ask != UiState::Ask::None) { ui_.ask_pick = key_pick_turn(ui_.ask_pick, delta, ui_.ask == UiState::Ask::ProjectChanges || ui_.ask == UiState::Ask::NewProject ? 0b111 : 0b101); return; } // CANCEL or the verb
     if (ui_.name.open()) { // Shift: the character under the cursor; else the cursor
-        if (stock_record() && ui_.name.target == NameTarget::Sample) { ui_.name.stock_turn(delta); return; } // the stock app's Save Sample
+        if (stock_record() && (ui_.name.target == NameTarget::Sample || ui_.name.place)) { ui_.name.stock_turn(delta); return; } // the stock app's Save Sample and Save sheet
         if (ui_.shift) { ui_.shift_used = true; ui_.name.step_char(delta); } else ui_.name.move(delta);
         return;
     }
@@ -800,9 +814,14 @@ void Shell::wheel(int delta) {
         if (!ui_.prog_storing) prog_wheel(context_, delta);
         return;
     }
-    if (ui_.shift && ui_.last_pot >= 0 && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+    // A pot turned on another page is not the one in hand: its card there would change unseen (issue 119).
+    if (ui_.shift && ui_.last_pot >= 0 && ui_.last_pot_page == ui_.page
+        && ui_.page != PageId::Patterns && ui_.page != PageId::Roll && ui_.page != PageId::Chop // Patterns: locates by Q; Roll: marks notes; Chop: hit to hit
+        && ui_.page != PageId::Scenes // Sequences: the sequence's colour (issue 119: it set Follow or Chance after a K1 / K3 turn)
         && !(ui_.page == PageId::Motion && ui_.motion_draw) // Motion, drawing: the page's (moves the point under the cursor)
-        && !(stock_sequencer() && (ui_.page == PageId::Scenes || ui_.page == PageId::StepEdit))) { // the stock app's: the place by 10 ticks
+        && !(stock_sequencer() && ui_.page == PageId::StepEdit) // the stock app's: the place by 10 ticks
+        && !(ui_.plugin_panel.screen && plugin_screen_place(*project_, ui_).entry >= 0 // a plug-in's own page: its
+             && plugin_screen_place(*project_, ui_).area == 0)) { // wheel, Shift and all (its screen reads in.shift)
         // Shift + wheel: fine edit of the last pot touched, one step a detent.
         ui_.shift_used = true;
         auto bindings = page_bindings(*project_, ui_, context_.pattern(), ui_.last_pot_shift);
@@ -974,14 +993,14 @@ void copy_track_light(Track& to, const Track& from) {
     std::memcpy(target + done, source + done, sizeof(Track) - done);
 }
 void copy_light(Project& to, const Project& from) {
-    auto& [gen8, name, recovery_id, tempo, seq_tempo, pattern_tempo, signature, swing, root, scale, punch_target, punch_bank, punch_depth, punch_snap, punch_tail,
+    auto& [gen8, name, recovery_id, tempo, seq_tempo, pattern_tempo, signature, pattern_signature, swing, root, scale, punch_target, punch_bank, punch_depth, punch_snap, punch_tail,
            punch_quantize, pad_fx_params, flex, tracks, knob_fx, stock_knob, stock_comp, stock_pad_fx, stock_seq, stock_song, compressor, song, buses, samples, chops, plugins, master, looper, loop_mix, loop_fx,
            modulators, macros, scenes, scene, subs, master_strip, input_strip, input_wet] = to;
-    const auto& [gen8_, name_, recovery_id_, tempo_, seq_tempo_, pattern_tempo_, signature_, swing_, root_, scale_, punch_target_, punch_bank_, punch_depth_, punch_snap_,
+    const auto& [gen8_, name_, recovery_id_, tempo_, seq_tempo_, pattern_tempo_, signature_, pattern_signature_, swing_, root_, scale_, punch_target_, punch_bank_, punch_depth_, punch_snap_,
                  punch_tail_, punch_quantize_, pad_fx_params_, flex_, tracks_, knob_fx_, stock_knob_, stock_comp_, stock_pad_fx_, stock_seq_, stock_song_, compressor_, song_, buses_, samples_, chops_, plugins_, master_,
                  looper_, loop_mix_, loop_fx_, modulators_, macros_, scenes_, scene_, subs_, master_strip_, input_strip_, input_wet_] = from;
     put(gen8, gen8_); put(recovery_id, recovery_id_);
-    put(name, name_); put(tempo, tempo_); put(seq_tempo, seq_tempo_); put(pattern_tempo, pattern_tempo_); put(signature, signature_);
+    put(name, name_); put(tempo, tempo_); put(seq_tempo, seq_tempo_); put(pattern_tempo, pattern_tempo_); put(signature, signature_); put(pattern_signature, pattern_signature_);
     put(swing, swing_); put(root, root_); put(scale, scale_); put(punch_target, punch_target_); put(punch_bank, punch_bank_);
     put(punch_depth, punch_depth_); put(punch_snap, punch_snap_); put(punch_tail, punch_tail_); put(punch_quantize, punch_quantize_);
     put(pad_fx_params, pad_fx_params_); put(flex, flex_);
@@ -1208,13 +1227,15 @@ void Shell::snapshot(Snapshot& out, uint32_t now) {
         }
     }
     for (unsigned t = 0; t < track_count; ++t) out.meters[t] = host.meter(t);
-    // The voices of the track in view, placed where they are heard: the device frame heard now (the audio clock,
-    // at the device's own rate, less what the PCM holds queued) against the frame the taps stand at.
+    // The voices of the track in view, placed where they are heard: the device frame heard when this frame reaches the
+    // panel (the audio clock, at the device's own rate, less what the PCM holds queued, a draw and a push from now:
+    // issue 128, the head trailed the sound) against the frame the taps stand at.
     host.watch_taps(int(ui_.track % track_count));
     if (!host.taps(out.taps) || out.taps.track != ui_.track % track_count) out.taps = TrackTaps {};
     out.tap_frames = 0;
     if (const auto& clock = host.audio_clock(); clock.known() && out.taps.track != 255) {
-        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() +
+                  int64_t(screen_lead_us) * 1000;
         out.tap_frames = double(clock.frame_at(int64_t(ns))) - double(clock.latency_frames()) - double(out.taps.stamp);
     }
     trail.update(out.taps, out.tap_frames, now);

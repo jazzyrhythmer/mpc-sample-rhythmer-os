@@ -59,7 +59,9 @@ void draw(Paint& p, const Snapshot& s) {
         icon(p, sockets[n].glyph, cx - 11, gy, 22, on ? c : colour::sec, 1.4f);
         juce::String name = sockets[n].name;
         if (on && n == 4) name = "T" + juce::String(in.track % track_count + 1) + (in.post ? " POST" : " PRE"); // Shift + K1
-        p.text(name, cx - step / 2 - 8, gy + 34, step + 16, 14, caps_text(on ? colour::text : colour::mid), juce::Justification::centred); // neighbours are short
+        if (n == 2 && usb_device_name(s).isNotEmpty()) name = usb_device_name(s).toUpperCase(); // a device on the port, by name
+        auto style = caps_text(on ? colour::text : colour::mid);
+        p.text(name, cx - step / 2 - 8, gy + 34, step + 16, 14, p.fit(name, style, step + 16, type::floor), juce::Justification::centred); // neighbours are short
         if (on && n == 2) { // USB-C's stream: its LED
             auto usb = UsbStreamState(s.usb_state);
             auto led = usb == UsbStreamState::Running ? colour::play : usb == UsbStreamState::Failed || usb == UsbStreamState::Missing ? colour::rec : colour::amber;

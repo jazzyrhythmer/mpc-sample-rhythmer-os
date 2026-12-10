@@ -498,3 +498,5 @@ std::string describe(const GadgetChange& change) {
     }
     return out.str();
 }
+
+std::recursive_mutex& usb_gadget_relink_mutex() { return relinking; }

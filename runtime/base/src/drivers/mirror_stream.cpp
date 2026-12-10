@@ -220,7 +220,13 @@ struct MirrorStream::Worker {
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_ANY);
         address.sin_port = htons(wanted_port);
-        if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) < 0 || ::listen(fd, 8) < 0) {
+        int bound_result = fd < 0 ? -1 : bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof address);
+        if (fd >= 0 && bound_result < 0 && errno == EADDRINUSE && wanted_port) {
+            // Another service owns the preferred port. Publish the actual port to the app.
+            address.sin_port = 0;
+            bound_result = bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof address);
+        }
+        if (bound_result < 0 || ::listen(fd, 8) < 0) {
             std::string error = "port " + std::to_string(wanted_port) + ": " + std::strerror(errno);
             if (fd >= 0) close(fd);
             set_state(MirrorState::Failed, error);

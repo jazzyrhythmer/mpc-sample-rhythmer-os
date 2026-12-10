@@ -34,7 +34,7 @@ void tempo_draw(Paint& p, const Snapshot& s) {
     ring.addCentredArc(cx, cy, r, r, 0, 0, juce::MathConstants<float>::twoPi, true);
     p.g.setColour(colour::line);
     p.g.strokePath(ring, juce::PathStrokeType(6));
-    unsigned bar = std::max(1u, s.project.bar_ticks());
+    unsigned bar = std::max(1u, s.project.bar_ticks(s.ui.lead_pattern));
     if (s.playing) {
         float phase = float(s.ticks % bar) / bar;
         juce::Path sweep;

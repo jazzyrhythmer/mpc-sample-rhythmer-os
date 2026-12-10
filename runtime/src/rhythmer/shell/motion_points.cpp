@@ -44,7 +44,7 @@ void take_lane(Context& c, int lane) {
     auto it = std::find(lanes.begin(), lanes.end(), lane);
     if (it == lanes.end()) return;
     motion_take(c.ui, lanes, unsigned(it - lanes.begin()));
-    c.ui.last_pot = int8_t((it - lanes.begin()) % 3); c.ui.last_pot_shift = false; c.ui.turning = -1;
+    c.ui.last_pot = int8_t((it - lanes.begin()) % 3); c.ui.last_pot_shift = false; c.ui.last_pot_page = c.ui.page; c.ui.turning = -1;
 }
 
 bool lane_editable(Context& c, int lane) {

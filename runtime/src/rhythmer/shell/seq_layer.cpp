@@ -23,7 +23,7 @@ unsigned playing_pattern(Context& c) {
     return c.host.playing() ? unsigned(c.host.pattern_of(t)) % pattern_count : c.track().pattern % pattern_count;
 }
 
-// That pattern of the selected track, at the next bar while playing. An empty one starts as long as
+// That pattern of the selected track, on its bar while playing (Launch). An empty one starts as long as
 // the one playing, so a new idea fits what is there (Free while that one is: shell/free_length.h).
 void launch_one(Context& c, unsigned pattern) {
     unsigned t = c.ui.track % track_count, now = playing_pattern(c);
@@ -40,7 +40,7 @@ void launch_one(Context& c, unsigned pattern) {
     const bool first = c.pick(t, pattern); // kept in the sequence in hand (model/scene_links.h)
     c.ui.pattern_bank = uint8_t(pattern / pattern_pads); // its bank in view (−/+ cross from one to the next)
     bool waits = c.host.playing() && pattern != now;
-    c.notice(name_of(pattern) + (target.empty() ? " new" : "") + (waits ? ", next bar" : "") +
+    c.notice(name_of(pattern) + (target.empty() ? " new" : "") + (waits ? c.launch_wait(c.hand_launch(false), t) : "") +
              (first ? " · SEQ " + std::to_string(c.project.scene % pattern_count + 1) + " kept" : ""));
 }
 
@@ -89,7 +89,7 @@ void seq_press(Context& c, bool pressed) {
         }
         ui.mute = ui.mute_latch = false; // Seq leaves mute mode
         if (stock_levels()) c.track().levels = false; // and 16 Levels (the stock app's)
-        c.open(seq_home);
+        c.open(seq_home(ui));
         return;
     }
     if (pressed) {
@@ -163,7 +163,7 @@ bool seq_button(Context& c, SurfaceButton button) {
     ui.seq_used = true; // whatever it does, letting go of Seq then goes nowhere
     switch (button) {
     case B::TopLeft: case B::TopMiddle: case B::TopRight: {
-        static const PageId editors[] {seq_home, PageId::Roll, PageId::Motion};
+        const PageId editors[] {seq_home(ui), PageId::Roll, PageId::Motion};
         if (button == B::TopRight && !motion_shown(ui, c.pattern())) return true; // Basic: no MOTION key
         ui.seq_left = true; // the sheet stays away: the editor is what was asked for
         c.open(editors[button == B::TopLeft ? 0 : button == B::TopMiddle ? 1 : 2]);
@@ -184,7 +184,7 @@ bool seq_button(Context& c, SurfaceButton button) {
             c.notice("T" + std::to_string(t + 1) + " on in " + seq);
         } else {
             c.pick_off(t);
-            c.notice("T" + std::to_string(t + 1) + " off in " + seq + (c.host.playing() ? ", next bar" : ""));
+            c.notice("T" + std::to_string(t + 1) + " off in " + seq + c.launch_wait(c.hand_launch(false), t));
         }
         return true;
     }
@@ -226,6 +226,12 @@ bool pattern_copy_pad(Context& c, unsigned pad) {
     if (ui.copy_track == ui.track && unsigned(ui.copy_from) == pad) return true;
     std::string what = "Copy " + name_of(unsigned(ui.copy_from)) + " to " + name_of(pad);
     c.edit_pattern(ui.track, pad, what.c_str(), [&] { c.copy_pattern(ui.track, unsigned(ui.copy_from), pad, ui.copy_track); });
+    // Onto a track with no sound, or of another kind than the one copied from, the notes land but may play nothing
+    // there: the notice says so (issue 97).
+    const auto to_kind = c.project.tracks[ui.track % track_count].engine, from_kind = c.project.tracks[ui.copy_track % track_count].engine;
+    const std::string here = "T" + std::to_string(ui.track % track_count + 1);
+    if (to_kind == EngineKind::None) what += ": " + here + " has no sound yet, pick its type to hear it";
+    else if (to_kind != from_kind) what += ": " + here + " is another track type, its notes may play other sounds";
     c.notice(what);
     ui.stop_copying();
     return true;

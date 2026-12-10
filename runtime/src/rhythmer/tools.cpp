@@ -243,6 +243,9 @@ void board_project(Shell& shell) {
     for (unsigned n = 0; n < 6; ++n) point(24 + n * 4, sampler::Resonance, reso[n]);
 }
 
+// TUNE with a pitched sample (shell/pad_tuner.h): found on A, `fine` cents of Fine on the last pad.
+void tune_note_scene(Snapshot& s, bool shift, int fine);
+
 // A two-bar break for the sampler previews: twelve hits fading away, drawn as its overview.
 LoadedSample break_sample() {
     LoadedSample s;
@@ -259,6 +262,15 @@ LoadedSample break_sample() {
     s.hit_count = 12;
     for (unsigned n = 0; n < 12; ++n) s.hits[n] = {230087u * n / 12, 200};
     return s;
+}
+
+void tune_note_scene(Snapshot& s, bool shift, int fine) {
+    s.ui.page = PageId::PadPage; s.ui.track = 3; s.sample = break_sample(); s.ui.shift = shift;
+    auto& pad = s.project.tracks[3].pads[s.project.tracks[3].last_pad % sampler_pads];
+    pad.pitch = 0; pad.fine = int8_t(fine); pad.warp = warp_off;
+    auto& ref = s.project.samples.edit(pad.sample % sample_slots);
+    ref.root = 9; ref.cents = -18;
+    if (fine) { s.ui.turning = 1; s.ui.turned_at = s.now; }
 }
 
 // Samples' trim sheet (shell/browse_trim.h) over the card's Samples folder: DRUM LOOP read into slot 6 as BREAK's
@@ -440,6 +452,7 @@ void preview_projects(Snapshot& s) {
 // Sequence links for the sequence pages (model/scene_links.h): SEQ 1 keeps P1 on every used track, SEQ 2 the same
 // with track 3 on P2, SEQ 3 P3; SEQ 6 keeps every track off (a break); the rest keep nothing.
 void preview_links(Snapshot& s) {
+    s.ui.settings.sequences = true; // Settings > SEQ > Sequences On: these screens show the sequences
     for (unsigned t = 0; t < track_count; ++t) {
         auto& track = s.project.tracks[t];
         if (!track.used()) continue;
@@ -452,6 +465,16 @@ void preview_links(Snapshot& s) {
 
 // Step Edit on the kit (track 4), step entry: the caret on step 5 of pattern 1, which holds a kick, a hat and
 // a snare played a little late; the steps before it typed in, the transport stopped.
+// The Patterns board in play: track 3 on P2, the others on their patterns, SEQ 2 in hand.
+void patterns_scene(Snapshot& s) {
+    s.ui.page = PageId::Patterns; s.ui.track = 2; s.playing = true; // the pads play track 3; B1-B3 the editors
+    const uint8_t live[] {1, 0, 0, 2, 1, 0, 0, 0};
+    for (unsigned t = 0; t < 8; ++t) { s.playing_patterns[t] = live[t]; s.project.tracks[t].pattern = live[t]; s.positions[t] = int((4 + t) * sixteenth_ticks); }
+    s.project.tracks[2].pattern = 1;
+    preview_links(s); s.project.scene = 1;
+    s.project.tracks[3].in_scene[1] = 3; // track 4 on P3 in SEQ 2; track 1 moved off it (≠)
+}
+
 void step_edit_kit(Shell& shell, Snapshot& s) {
     s.ui.page = PageId::StepEdit; s.ui.track = 3; s.playing = false;
     auto& pattern = shell.patterns().at[3][0];
@@ -1535,13 +1558,11 @@ const Preview previews[] {
          s.ui.page = PageId::Motion; s.ui.track = 3; s.project.tracks[3].pattern = 1; s.playing = true;
          s.position = 40 * sixteenth_ticks; s.ui.recording = true; s.ui.turning = 0; s.ui.turned_at = s.now;
      }},
-    {"patterns", [](Shell&, Snapshot& s) {
-         s.ui.page = PageId::Patterns; s.ui.track = 2; s.playing = true; // the pads play track 3; B1-B3 the editors
-         const uint8_t live[] {1, 0, 0, 2, 1, 0, 0, 0};
-         for (unsigned t = 0; t < 8; ++t) { s.playing_patterns[t] = live[t]; s.project.tracks[t].pattern = live[t]; s.positions[t] = int((4 + t) * sixteenth_ticks); }
-         s.project.tracks[2].pattern = 1;
-         preview_links(s); s.project.scene = 1;
-         s.project.tracks[3].in_scene[1] = 3; // track 4 on P3 in SEQ 2; track 1 moved off it (≠)
+    {"patterns", [](Shell&, Snapshot& s) { patterns_scene(s); }},
+    {"patternssteps", [](Shell&, Snapshot& s) { // SHIFT held: K1 STEPS in sixteenths, K2 P2's own time signature (7/8) under BPM per pattern
+         patterns_scene(s);
+         s.ui.shift = true; s.ui.patterns_cards = 0; // the pattern's own cards, not FOLLOW's
+         s.project.seq_tempo = true; s.project.pattern_signature[1] = 13; // index + 1: 7/8
      }},
     {"plugins", [](Shell&, Snapshot& s) { // the picker for track 3's instrument: folders, plug-ins, one for Windows only
          s.ui.page = PageId::Plugins; s.ui.track = 2; s.ui.plugin_target = UiState::PluginTarget::Instrument;
@@ -2763,6 +2784,9 @@ const Preview previews[] {
     {"settings", [](Shell&, Snapshot& s) { s.ui.page = PageId::SettingsPage; s.playing = true; s.ui.settings_door = 4; }}, // the doors, AUDIO in hand
     {"settingspads", [](Shell&, Snapshot& s) { s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 0; s.ui.settings_cursor = Settings::PadResponse; }},
     {"settingslights", [](Shell&, Snapshot& s) { s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 0; s.ui.settings_cursor = Settings::PadFade; }},
+    {"settingsslicefade", [](Shell&, Snapshot& s) { // PADS on Slice fade, set to 10 ms
+         s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 0; s.ui.settings_cursor = Settings::SliceFade; s.ui.settings.slice_fade = 2;
+     }},
     {"settingsseq", [](Shell&, Snapshot& s) { s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 1; s.ui.settings_cursor = Settings::RecQuantize; s.ui.settings.seq_follow = 1; }},
     {"settingsscreen", [](Shell&, Snapshot& s) { s.ui.page = PageId::SettingsPage; s.ui.settings_in = true; s.ui.settings_door = 3; s.ui.settings_cursor = Settings::Palette; }},
     // Push on Palette / Font: the cards, the screen in the one lit (DAY; Rhythmer Pixel).
@@ -2803,22 +2827,29 @@ const Preview previews[] {
         s.ui.settings.mirror = false; s.ui.settings.mirror_size = 3;
         s.mirror_state = uint8_t(MirrorState::Streaming); s.mirror_width = 1280; s.mirror_height = 960; s.mirror_held = true;
     }},
-    {"about", [](Shell&, Snapshot& s) { // About C: how the machine is doing, all well
-         s.ui.page = PageId::About; s.playing = true;
+    {"about", [](Shell&, Snapshot& s) { // System C: how the machine is doing, all well
+         s.ui.page = PageId::System; s.playing = true;
          s.audio_rate = 48000; s.audio_periods = 3;
          auto& m = s.machine;
          m.cores = 4; m.core_load = {{38, 52, 30, 44}}; m.render_load = 0.31f;
          m.card = true; m.card_total = 31'900'000'000ull; m.card_free = 21'400'000'000ull;
          m.plugins = 3; m.plugins_load = 0.22f;
+         m.usb_devices = 2; m.usb_device = "FM-1";
      }},
     {"abouttrouble", [](Shell&, Snapshot& s) { // a core near full, a dropout, the card late twice, no plug-ins
-         s.ui.page = PageId::About; s.playing = true;
+         s.ui.page = PageId::System; s.playing = true;
          s.audio_rate = 44100; s.audio_periods = 2; s.audio_xruns = 1;
          auto& m = s.machine;
          m.cores = 4; m.core_load = {{91, 64, 20, 12}}; m.render_load = 0.88f;
          m.card = true; m.card_total = 31'900'000'000ull; m.card_free = 640'000'000ull; m.stream_late = 2;
+         m.usb_devices = 0;
      }},
-    {"aboutcredits", [](Shell&, Snapshot& s) { s.ui.page = PageId::About; s.ui.about_view = 1; }},
+    {"aboutcredits", [](Shell&, Snapshot& s) { s.ui.page = PageId::System; s.ui.system_view = 1; }},
+    {"usbdevice", [](Shell&, Snapshot& s) { // A2: an FM-1 on the port, Both, its in gain up 6 dB
+         s.ui.page = PageId::UsbDevice; s.ui.settings.usb_port = 1; s.ui.settings.use_usb_device("FM-1"); s.ui.settings.usb_dev_gain = 6;
+         auto& m = s.machine;
+         m.usb_cards = {"FM-1"}; m.usb_card_rate = 48000; m.usb_card_in = m.usb_card_out = true; m.usb_in_peak = 0.4f; m.usb_out_peak = 0.2f;
+     }},
     // Round 2, pad-fx C: Low latched from the bar's start and Stutter held from its third beat, heard; an Echo kept
     // with the pattern on the fourth (quieter); the playhead between.
     {"punch", [](Shell& shell, Snapshot& s) {
@@ -3077,6 +3108,10 @@ const Preview previews[] {
          auto& pad = s.project.tracks[3].pads[8]; pad.attack = 20; pad.decay = 70; pad.velocity_sense = 60; s.ui.turning = 1; s.ui.turned_at = s.now; }},
     {"tune", [](Shell&, Snapshot& s) { s.ui.page = PageId::PadPage; s.ui.track = 3; s.sample = break_sample(); s.playing = true;
          auto& pad = s.project.tracks[3].pads[8]; pad.pitch = -2; pad.warp = warp_seq; pad.beats = 8; s.ui.turning = 2; s.ui.turned_at = s.now; }},
+    // TUNE's tuner: a sample on A 18 cents flat; Shift held (B1 TUNE A); tuned (Fine +18, green).
+    {"tunenote", [](Shell&, Snapshot& s) { tune_note_scene(s, false, 0); }},
+    {"tuneshift", [](Shell&, Snapshot& s) { tune_note_scene(s, true, 0); }},
+    {"tunetuned", [](Shell&, Snapshot& s) { tune_note_scene(s, false, 18); }},
     {"levelsfilter", [](Shell&, Snapshot& s) {
          s.ui.page = PageId::Pads; s.ui.levels_held = true; s.ui.track = 3; s.playing = true; s.sample = break_sample();
          auto& t = s.project.tracks[3]; t.levels = true; t.levels_pad = 1; t.last_pad = 1; t.levels_kind = uint8_t(LevelsKind::Filter);

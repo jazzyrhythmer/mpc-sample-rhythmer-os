@@ -8,10 +8,17 @@
 #include "rhythmer/shell/context.h"
 #include "rhythmer/shell/step_edit.h"
 #include "rhythmer/shell/undo_scope.h"
+#include "rhythmer/shell/zoom_view.h"
 #include <algorithm>
 #include <string>
 
 namespace rhythmer {
+
+namespace {
+WheelPace pace; // MIDI thread: how fast Roll's wheel turns
+} // namespace
+
+unsigned roll_wheel_gain(Context& c, int way) { return way ? wheel_gain(pace, c.now, way) : 1; }
 
 void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     auto& ui = c.ui;
@@ -24,8 +31,9 @@ void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
     const int row = roll_row(e, lane);
     if (row < 0 || row > 255) return;
     ui.roll_key = uint8_t(row);
-    if (roll_focus(pattern, ui, lane) < 0) { // not there yet: written at the start of the cursor's step
-        e.tick = roll_cursor(pattern, ui) * pattern.q();
+    if (roll_focus(pattern, ui, lane) < 0) { // not there yet: written on the cursor's tick
+        e.tick = roll_tick(pattern, ui, lane);
+        roll_put_tick(pattern, ui, e.tick);
         uint32_t length = ui.roll_new ? ui.roll_new : pattern.q();
         e.length = note_ticks(std::min(length, pattern.length - e.tick));
         e.velocity = uint8_t(std::clamp<int>(velocity, 1, 127));
@@ -33,7 +41,7 @@ void roll_write(Context& c, int key, uint8_t velocity, int pitch, int cutoff) {
         if (!pattern.add(e)) { c.notice("The pattern is full"); return; }
         c.sync_pattern(ui.track, c.track().pattern);
     }
-    roll_follow(pattern, ui);
+    roll_follow(pattern, ui, lane);
     roll_select(pattern, ui, lane);
 }
 
@@ -74,6 +82,8 @@ bool roll_selection_wheel(Context& c, int way) {
     auto& ui = c.ui;
     const int lane = roll_lane(c.track());
     if (selected(c) && ui.erase) return roll_marks_quantize(c, way); // Erase + wheel: toward the grid
+    // Copied (Shift + Erase): the wheel walks the cursor to where Push pastes, and the marked notes stay (issue 137).
+    if (selected(c) && ui.copying == UiState::Copying::Notes && !ui.shift) return false;
     if (selected(c)) {
         if (ui.shift) ui.shift_used = true;
         c.touch_scope(pattern_scope(c.project, ui), marks_gesture | (ui.shift ? 1u : 0u));
@@ -87,7 +97,7 @@ bool roll_selection_wheel(Context& c, int way) {
     }
     if (!ui.shift) return false;
     ui.shift_used = true;
-    roll_mark_walk(c.pattern(), ui, way, c.track().pattern, lane);
+    roll_mark_walk(c.pattern(), ui, way, c.track().pattern, lane, roll_wheel_gain(c, way));
     return true;
 }
 

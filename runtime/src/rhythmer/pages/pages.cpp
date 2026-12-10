@@ -47,7 +47,7 @@ const PageSpec& rhythmer_page_spec(PageId page) {
     case PageId::CloudPage: return cloud_page;
     case PageId::Punch: return punch_page;
     case PageId::SettingsPage: return settings_page;
-    case PageId::About: return about_page;
+    case PageId::System: return system_page;
     case PageId::PadFx: return pad_fx_page;
     case PageId::TimeCorrect: return time_correct_page;
     case PageId::StepEdit: return step_edit_page;
@@ -67,6 +67,7 @@ const PageSpec& rhythmer_page_spec(PageId page) {
     case PageId::Print: return print_page; // freeze plan F2c
     case PageId::AutoSample: return auto_sample_page;
     case PageId::Stems: return stems_page;
+    case PageId::UsbDevice: return usb_device_page;
     case PageId::Mixer: case PageId::Tracks: case PageId::Sends: return mixer_page; // the last two gone with it (step 6)
     case PageId::Trim: // lives on Stage now (Context::open lands there)
     case PageId::Stage:

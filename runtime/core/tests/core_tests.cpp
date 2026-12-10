@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <pthread.h>
 #include <unistd.h>
 #include "rhythmer/engine/sample_data.h"
 #include "rhythmer/engine/onsets.h"
@@ -58,7 +59,10 @@
 #include "rhythmer/engine/flex_shapes.h"
 #include "rhythmer/engine/stock_pad.h"
 #include "rhythmer/engine/stock_comp.h"
+#include "rhythmer/engine/stock_pad_fx.h"
+#include "rhythmer/engine/stock_spring_ir.h"
 #include "rhythmer/shell/mpc_effect_state.h"
+#include "rhythmer/shell/stock_vst2.h"
 #include "rhythmer/model/mod_matrix.h"
 #include "rhythmer/engine/arp.h"
 #include "rhythmer/model/note_edits.h"
@@ -97,6 +101,9 @@
 #include "rhythmer/engine/recall_ring.h"
 #include "rhythmer/engine/bounce.h"
 #include "rhythmer/engine/looper.h"
+#include "halfband_tests.h"
+#include <pthread.h>
+#include "tape_timeline_tests.h"
 #include <algorithm>
 #include <tuple>
 #include <array>
@@ -445,6 +452,120 @@ void host_sequencer() {
     }
     CHECK(peak > 0.005f);
     CHECK(host.dropped() == 0);
+}
+// The stock app's card VST2 effects (Purist, phase 9; shell/stock_vst2.h): the list read from plugin.json files as the
+// stock app reads them, the knobs, the state it writes (stock run p9's Test Gain), the insert written into an .xpj.
+void stock_vst2_effects() {
+    namespace fs = std::filesystem;
+    const fs::path card = fs::temp_directory_path() / ("core-vst2-" + std::to_string(::getpid()));
+    auto plug = [&](const std::string& folder, const std::string& json, bool library = true) {
+        fs::create_directories(card / "VST2 Plugins" / folder);
+        std::ofstream(card / "VST2 Plugins" / folder / "plugin.json") << json;
+        if (library) std::ofstream(card / "VST2 Plugins" / folder / "x.so") << "x";
+    };
+    plug("purist - VST - Test Gain", R"({"name": "Test Gain", "manufacturer": "purist", "uid": "PtGn", "kind": "effect", "numInputs": 2, "file64": "x.so"})");
+    plug("purist - VST - Knob Test", R"({"name": "Knob Test", "manufacturer": "purist", "uid": "0x10", "kind": "effect", "file64": "x.so",
+        "shortName": "KnobTst", "knobs": [{"parameter": 2, "label": "Drive"}, {"parameter": 0}, {"parameter": 30}],
+        "shiftKnobs": [{"parameter": 5, "label": "Mute"}, {"parameter": 1.5}]})");
+    plug("a synth", R"({"name": "A Synth", "isInstrument": true, "file64": "x.so"})");
+    plug("no file", R"({"name": "No File", "kind": "effect", "file64": "y.so"})");
+    plug("not json", "{name");
+    plug("aardvark", R"({"name": "aardvark long effect name", "uid": 1234, "isInstrument": false, "file": "x.so"})");
+    const std::string top = card.string();
+    const auto& list = stock_vst2_scan(top);
+    CHECK(list.size() == 3); // by name, any case: effects with a library only
+    CHECK(list[0].name == "aardvark long effect name" && list[0].short_name == "aardvark lon" && list[0].uid == 1234);
+    CHECK(list[1].name == "Knob Test" && list[1].short_name == "KnobTst" && list[1].uid == 16 && list[1].inputs == 0 && list[1].outputs == 2);
+    CHECK(list[2].name == "Test Gain" && list[2].uid == 1349797742 && list[2].inputs == 2 && list[2].maker == "purist");
+    CHECK(&stock_vst2_scan("") == &list && stock_vst2_list().size() == 3 && stock_knob_list_count() == stock_knob_fx_count + 3);
+    const unsigned knob = stock_knob_fx_count + 1, gain = stock_knob_fx_count + 2;
+    CHECK(stock_knob_param(knob, 0) == 2 && stock_knob_label(knob, 0) == "Drive");
+    CHECK(stock_knob_param(knob, 1) == 0 && stock_knob_label(knob, 1) == "Param 1");
+    CHECK(stock_knob_param(knob, 2) == -1 && stock_knob_label(knob, 2) == "-"); // past the values kept
+    CHECK(stock_knob_param(knob, 3) == 5 && stock_knob_label(knob, 3) == "Mute" && stock_knob_param(knob, 4) == -1 && stock_knob_param(knob, 5) == -1);
+    for (unsigned k = 0; k < 6; ++k) CHECK(stock_knob_param(gain, k) == int(k) && stock_knob_label(gain, k) == "Param " + std::to_string(k + 1));
+    CHECK(stock_knob_text(gain, 0, 0.5f).empty() && stock_knob_fill(gain, 0, 0.71f) == 0.71f && stock_knob_from_cc(gain, 0, 90) == 0.71f);
+    CHECK(stock_knob_fx(gain).count == 0 && stock_knob_filter_type(gain) == 0 && stock_knob_fx(gain).rhythmer == EffectKind::None);
+    CHECK(stock_vst2_find((card / "VST2 Plugins/purist - VST - Test Gain/x.so").string()) == 2);
+    CHECK(stock_vst2_find("/media/other/VST2 Plugins/purist - VST - Test Gain/x.so") == 2 && stock_vst2_find("/media/x/y.so") == -1);
+    // Stock run p9's Test Gain state: an FxBk bank of one program, six values.
+    const std::string state = "236.CMlaKA....fQ3IzZ....A.EcG4F..L.5....A..........................................................."
+                              "...................................................................................................."
+                              "............CMlaKA....fQ3MzZ....A.EcG4F..L.5....F.....................................vOJzSb+.D....."
+                              "..vO.B.......7SDqWH";
+    const auto fxb = state_base64_decode(state);
+    std::vector<float> values;
+    CHECK(fxb.size() == 236 && read_vst2_fxb_values(fxb, 0, values) && values.size() == 6);
+    CHECK(values[0] == 0.54f && values[1] == 0.75f && values[2] == 0 && values[3] == 1 && values[4] == 0 && values[5] == 0.57f);
+    CHECK(!read_vst2_fxb_values(std::vector<uint8_t>(fxb.begin(), fxb.begin() + 100), 0, values));
+    // The insert written as the stock app writes it: the description from plugin.json, the plug-in's state.
+    xpj::Document doc;
+    const std::string insert = R"({"index": 0, "plugin": {"version": 2, "is64Bits": true, "description": {"version": 1, "name": "LP Filter",
+        "descriptiveName": "LP Filter", "pluginFormatName": "MPC", "category": "", "manufacturerName": "Akai Professional",
+        "fileOrIdentifier": "LP Filter", "uid": 1094932066, "isInstrument": false, "numInputChannels": 2, "numOutputChannels": 2},
+        "state": "x", "programNumber": 0, "presetName": "", "presetEdited": false}, "enable": true})";
+    CHECK(xpj::parse(R"({"data": {"tracks": [], "mixer": {"submixes": [{"mixable": {"inserts": {"insertsEnabled": true, "effects": [)" + insert + "]}}}]}}}", doc).empty());
+    auto before = std::make_unique<Project>(), after = std::make_unique<Project>();
+    auto patterns = std::make_unique<PatternBank>();
+    before->stock_knob.on = true;
+    after->stock_knob = before->stock_knob;
+    after->stock_knob.fx = uint8_t(gain); after->stock_knob.plugin = 3; after->stock_knob.values = {0.54f, 0.75f};
+    std::array<std::vector<uint8_t>, max_plugins> states;
+    states[3] = fxb;
+    MpcProjectMap map;
+    MpcSave report;
+    save_into_mpc_project(doc, map, *before, *patterns, *after, *patterns, report, {}, {}, 0, {}, &states);
+    const xpj::Value& d = doc.root.find("data")->find("mixer")->find("submixes")->items[0].find("mixable")->find("inserts")->find("effects")->items[0];
+    const xpj::Value& desc = *d.find("plugin")->find("description");
+    CHECK(report.effects == 1 && desc.find("name")->text == "Test Gain" && desc.find("pluginFormatName")->text == "VST");
+    CHECK(desc.find("fileOrIdentifier")->text == list[2].path && desc.find("uid")->integer() == 1349797742 && desc.find("manufacturerName")->text == "purist");
+    CHECK(d.find("plugin")->find("state")->text == state_base64_encode(fxb) && state_base64_decode(d.find("plugin")->find("state")->text) == fxb);
+    // Back to the LP Filter: the description's format too.
+    auto lp = std::make_unique<Project>();
+    lp->stock_knob.on = true;
+    MpcSave again;
+    save_into_mpc_project(doc, map, *after, *patterns, *lp, *patterns, again, {}, {}, 0, {}, &states);
+    CHECK(again.effects == 1 && desc.find("name")->text == "LP Filter" && desc.find("pluginFormatName")->text == "MPC" && desc.find("uid")->integer() == 1094932066);
+    // Without the plug-in's state the insert stays as it is.
+    MpcSave none;
+    save_into_mpc_project(doc, map, *lp, *patterns, *after, *patterns, none, {}, {}, 0, {}, nullptr);
+    CHECK(none.effects == 0 && none.left_out == 1 && desc.find("name")->text == "LP Filter");
+    // Kept in the project's own file with its plug-in entry.
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*after, *patterns), *back, *back_bank).empty() && back->stock_knob == after->stock_knob && back->stock_knob.vst2());
+    CHECK(plugin_used_by(*after, 3) && !plugin_used_by(*after, 2));
+    std::error_code e;
+    fs::remove_all(card, e);
+}
+
+// The stock app's Knob FX insert (use_stock_pads()): a kit's pads through it play on their tick's frame, one dispatch a
+// block or not (the insert ran before the kits' engines in their jobs and heard the block before, 128 frames late).
+void stock_knob_on_time() {
+    std::vector<float> heard[2];
+    for (bool whole : {true, false}) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        tone_kit(*project, 0);
+        project->tempo = 1200;
+        put(bank->at[0][0], 0, uint8_t(sampler_first_note), 100);
+        EngineHost host;
+        host.set_one_dispatch(whole);
+        host.use_stock_pads();
+        host.load(*project, *bank);
+        SampleData tone = tone_sample();
+        host.offer_sample(0, &tone);
+        std::vector<int32_t> out(256);
+        for (int b = 0; b < 4; ++b) host.render(out.data(), 128, 1);
+        host.send({Command::Type::Play}); // its first tick on the next block's first frame
+        auto& left = heard[whole ? 0 : 1];
+        for (int b = 0; b < 8; ++b) {
+            host.render(out.data(), 128, 1);
+            for (unsigned f = 0; f < 128; ++f) left.push_back(out[2 * f] / 2147483648.0f);
+        }
+        CHECK(left[0] == 0 && left[1] != 0 && peak_of(left, 0, 128) > 0.01f); // the tone's first frame is its zero
+    }
+    CHECK(heard[0] == heard[1]);
 }
 // Slide, Tie and Accent as played: a tied note goes on into the next of its key, a slid one overlaps the next
 // (a mono synth's legato) and glides there without a new attack, and an accented note comes out louder.
@@ -964,6 +1085,29 @@ void audio_takes() {
     CHECK(!back_bank->at[6][0].audio.used());
 }
 
+// A sample's found note keeps its cents off it in SMPL, after the root; a note found before cents were kept stays
+// unread (found again when its file is next read); no note keeps none.
+void sample_cents_kept() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    auto set = [&](unsigned n, const char* path, int8_t root, int8_t cents) {
+        auto& ref = project->samples.edit(n);
+        std::snprintf(ref.path, sizeof(ref.path), "%s", path);
+        ref.root = root; ref.cents = cents;
+    };
+    set(0, "/card/Bass.wav", 9, -18);
+    set(1, "/card/Old.wav", 4, cents_unread);
+    set(2, "/card/Kick.wav", root_none, 0);
+    set(70, "/card/Far.wav", 11, 47); // SMPX
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+    CHECK(back->samples[0].root == 9 && back->samples[0].cents == -18);
+    CHECK(back->samples[1].root == 4 && back->samples[1].cents == cents_unread);
+    CHECK(back->samples[2].root == root_none && back->samples[2].cents == cents_unread);
+    CHECK(back->samples[70].root == 11 && back->samples[70].cents == 47);
+}
+
 void arrange() {
     // The song store: placing a clip cuts what it covers; splits keep both sides.
     Song song;
@@ -1052,6 +1196,8 @@ void arrange() {
         host->send({Command::Type::Play, 0, 0, 6, 1}); // from bar 7 of 8
         for (unsigned n = 0; n < 2000; ++n) host->render(block.data(), 128, 1); // past bar 8's end
         CHECK(!host->playing());
+        // The playhead stays on the song's end line, not back at the start of its last bar.
+        CHECK(host->song_bar() == 8 && host->ticks() % project->bar_ticks() == 0);
     }
     // A clip changed for another pattern in its place while it plays: the new pattern from the next bar, where the
     // clip has it by then (the old one played on to the clip's end).
@@ -4797,6 +4943,25 @@ void render_worker_setup() {
     CHECK(setups_run.load() == 2 && setup_on_worker.load() == 2); // once a worker, on the worker, not again a run
 }
 
+// A pool stopped before its workers first run (engine/render_pool.h): stop() returns. A worker that read the
+// generation on its own thread after stop() had bumped it waited for the next one, and stop() joined it forever.
+void render_pool_early_stop() {
+    set_worker_setup([] { std::this_thread::sleep_for(std::chrono::milliseconds(20)); }); // the workers start late
+    std::atomic<bool> stopped {false};
+    std::thread starter([&] {
+        for (int round = 0; round < 3; ++round) {
+            RenderPool pool;
+            pool.start(2, 0);
+            pool.stop();
+        }
+        stopped.store(true);
+    });
+    for (int wait = 0; wait < 5000 && !stopped.load(); ++wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(stopped.load()); // three stops within 5 s, not a hang
+    starter.join();
+    set_worker_setup(nullptr);
+}
+
 // Rendering on several cores (engine/render_pool.h): a busy project sounds the same, sample for sample, with
 // render workers sharing every block as with the audio thread alone; and the workers did share them.
 void parallel_render() {
@@ -5437,6 +5602,60 @@ void keygroup_split() {
     CHECK(soft < 0.4f * one && even > 0.8f * one);
 }
 
+// A KEYGROUP track of one WAV under Note On: two keys held, the one let go stops and the other plays on (a key let
+// go stopped every key of the pad). A kit pad in 16 Levels the same; its linked pad ends with any of its presses.
+void keygroup_wav_keys_apart() {
+    SampleData data;
+    data.frames = 3 * 44100;
+    for (uint32_t n = 0; n < data.frames; ++n) data.left.push_back(0.3f * std::sin(float(2 * M_PI * 220.0 * n / 44100)));
+    data.right = data.left;
+    SamplerEngine::Table table {};
+    table[1] = &data;
+    auto engine = std::make_unique<SamplerEngine>();
+    engine->set_samples(&table);
+    PadSound pad;
+    pad.sample = 1; pad.play = PadPlay::Gate; pad.release = 0; pad.mono = false;
+    engine->set_pad(0, pad);
+    engine->set_keyed(true);
+    std::vector<float> l(4000), r(4000);
+    auto level = [&] { // the renders add to what is there
+        std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+        for (unsigned done = 0; done < l.size(); done += 128) engine->render_stereo(l.data() + done, r.data() + done, std::min(128u, unsigned(l.size()) - done));
+        return peak_of(l, 2000);
+    };
+    engine->note_on(60, 127);
+    const float one = level();
+    CHECK(one > 0.1f);
+    engine->note_on(62, 127);
+    CHECK(level() > 1.2f * one);
+    engine->note_off(62); // the other key plays on
+    const float left = level();
+    CHECK(left > 0.6f * one && left < 1.3f * one);
+    engine->note_off(60);
+    CHECK(level() < 0.01f);
+    engine->note_on(62, 127); engine->note_on(60, 127);
+    engine->note_off(60); // either key: the first pressed plays on too
+    CHECK(level() > 0.6f * one);
+    engine->note_off(62);
+    CHECK(level() < 0.01f);
+
+    // A kit: pad 1 in 16 Levels at two pitches, pad 2 linked to it. Pad 1's pitches end on their own; pad 2 (played
+    // at its own pitch by each press) ends with any of them.
+    engine->set_keyed(false);
+    engine->set_pad(1, pad);
+    pad.link = 2;
+    engine->set_pad(0, pad);
+    const int up = pad_note(int(sampler_first_note), 5), down = pad_note(int(sampler_first_note), -5);
+    engine->note_on(up, 127);
+    CHECK(level() > 1.2f * one); // pad 1 and pad 2
+    engine->note_on(down, 127);
+    level();
+    engine->note_off(down);
+    CHECK(level() > 0.6f * one); // pad 1 up plays on
+    engine->note_off(up);
+    CHECK(level() < 0.01f); // nothing left hanging
+}
+
 void keygroup_glide() {
     const double rate = dsp::sample_rate();
     auto rig = [](ZoneRig& r, bool mono, float glide) {
@@ -5914,6 +6133,40 @@ void sampler_zones() {
         for (auto x : out) CHECK(std::isfinite(x));
         CHECK(zone_rms(out, 1000, stream_chunk - 1000) > 0.2 && !r.engine->sounding());
     }
+    // Every stream taken: a voice on another track already let go gives its stream to the new note, which plays on
+    // past what is held; one still held keeps its stream, and the new note ends after its held start as before.
+    for (bool released : {true, false}) {
+        ZoneRig older, newer; // two tracks on one pager
+        older.part(zone_tone(441, 0.5f, stream_chunk * 6)); older.zone(0); older.pad.release = 90; older.build(PadPlay::Gate);
+        newer.part(zone_tone(441, 0.5f, stream_chunk * 6)); newer.zone(0); newer.build(PadPlay::Gate);
+        StreamPager full(logged_pin);
+        for (unsigned n = 0; n + 1 < StreamPager::stream_count; ++n) CHECK(full.open(older.multi->parts[0], 0, false, 1.0f) >= 0);
+        older.engine->set_pager(&full); newer.engine->set_pager(&full);
+        older.key(0); // the last stream
+        while (full.pump()) {}
+        older.run(1280);
+        if (released) older.off(0);
+        older.run(128);
+        CHECK(older.engine->sounding());
+        newer.key(0); // none free: it waits
+        CHECK(full.waiters() == 1);
+        std::vector<float> out;
+        for (unsigned n = 0; n < stream_chunk * 3 / 128; ++n) {
+            auto x = newer.run(128);
+            out.insert(out.end(), x.begin(), x.end());
+            older.run(128);
+            while (full.pump()) {}
+        }
+        CHECK(zone_rms(out, 1000, stream_chunk - 1000) > 0.2);
+        if (released) {
+            CHECK(zone_rms(out, stream_chunk + 1000, stream_chunk * 3) > 0.2 && newer.engine->sounding());
+            CHECK(!older.engine->sounding() && full.waiters() == 0 && full.underruns() == 0);
+        } else {
+            CHECK(zone_rms(out, stream_chunk + 1000, stream_chunk * 3) == 0.0 && !newer.engine->sounding());
+            CHECK(older.engine->sounding() && full.waiters() == 0);
+        }
+        CHECK(!full.claim()); // nothing owed
+    }
 }
 
 // A note's pitch: a chord on one pad, kept through steps and files, older files reading as before.
@@ -6271,6 +6524,18 @@ void plugin_transport() {
     play(2);
     CHECK(plugin.heard.back().bpm == 90 && plugin.heard.back().sig_beats == 6 && plugin.heard.back().sig_unit == 8);
     host.send({Command::Type::Signature, 0, 0, ticks_per_quarter, 4 * ticks_per_quarter});
+    // Issue 93: under BPM per pattern the lead pattern's own signature (P1 in 7/8); off, the project's again.
+    host.send({Command::Type::Stop});
+    host.send({Command::Type::PatternSignature, 0, 0, 0, 13});
+    host.send({Command::Type::SeqTempo, 0, 0, 0, 1});
+    plugin.heard.clear();
+    play(2);
+    CHECK(plugin.heard.back().sig_beats == 7 && plugin.heard.back().sig_unit == 8);
+    host.send({Command::Type::SeqTempo, 0, 0, 0, 0});
+    plugin.heard.clear();
+    play(2);
+    CHECK(plugin.heard.back().sig_beats == 4 && plugin.heard.back().sig_unit == 4);
+    host.send({Command::Type::PatternSignature, 0, 0, 0, 0});
 }
 
 // Roadmap P0: a hit lands in Seq Record where it was heard, and plays at its own frame, a block late.
@@ -9747,17 +10012,25 @@ void sample_roots() {
     auto back_bank = std::make_unique<PatternBank>();
     CHECK(load_project(bytes, *back, *back_bank).empty());
     CHECK(back->samples[1].root == 9 && back->samples[3].root == root_none && back->samples[4].root == root_unread);
-    auto older = bytes; // as an older build wrote it: SMPL without the note after the name
-    for (size_t at = 8; at + 8 <= older.size();) {
-        uint32_t n = 0;
-        for (int k = 0; k < 4; ++k) n |= uint32_t(older[at + 4 + size_t(k)]) << (8 * k);
-        if (!std::memcmp(&older[at], "SMPL", 4)) {
-            older.erase(older.begin() + std::ptrdiff_t(at + 8 + n - 1));
-            --n;
-            for (int k = 0; k < 4; ++k) older[at + 4 + size_t(k)] = uint8_t(n >> (8 * k));
+    // As older builds wrote it: SMPL's last `drop` bytes gone (1: no cents after the note, 2: no note either).
+    auto older_by = [&](size_t drop) {
+        auto older = bytes;
+        for (size_t at = 8; at + 8 <= older.size();) {
+            uint32_t n = 0;
+            for (int k = 0; k < 4; ++k) n |= uint32_t(older[at + 4 + size_t(k)]) << (8 * k);
+            if (!std::memcmp(&older[at], "SMPL", 4)) {
+                older.erase(older.begin() + std::ptrdiff_t(at + 8 + n - drop), older.begin() + std::ptrdiff_t(at + 8 + n));
+                n -= uint32_t(drop);
+                for (int k = 0; k < 4; ++k) older[at + 4 + size_t(k)] = uint8_t(n >> (8 * k));
+            }
+            at += 8 + n;
         }
-        at += 8 + n;
-    }
+        return older;
+    };
+    auto older = older_by(1);
+    CHECK(older.size() < bytes.size() && load_project(older, *back, *back_bank).empty());
+    CHECK(back->samples[1].root == 9 && back->samples[1].cents == cents_unread); // its cents found again when read
+    older = older_by(2);
     CHECK(older.size() < bytes.size() && load_project(older, *back, *back_bank).empty());
     CHECK(back->samples[1].root == root_none && back->samples[4].root == root_none && std::string(back->samples[1].path) == "/card/Bass A.wav");
 }
@@ -10110,6 +10383,35 @@ void mpc_project_save_changes() {
         const Value& slice = *free_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
                                  ->items[0].find("layersv")->items[0].find("sliceInfo");
         CHECK(slice.find("Start")->text == "700" && slice.find("LoopStart")->text == "0");
+    }
+    { // a pad taken past Knob FX's insert alone (the stock app's list): its audioRoute's destination 2
+        std::string routed = text;
+        const std::string mix = "\"loopLock\": true, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5}";
+        routed.replace(routed.find(mix), mix.size(),
+                       "\"loopLock\": true, \"mixable\": {\"volume\": 0.7079457640647888, \"pan\": 0.5, \"audioRoute\": {\"route\": 0, \"destination\": 1}}");
+        Document route_doc;
+        CHECK(parse(routed, route_doc).empty());
+        auto past = std::make_unique<Project>(*before);
+        past->tracks[0].pads[0].stock_direct = true;
+        MpcProjectMap route_map = map;
+        MpcSave route_save;
+        save_into_mpc_project(route_doc, route_map, *before, *before_patterns, *past, *before_patterns, route_save);
+        const Value& route = *route_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")->find("instruments")
+                                 ->items[0].find("mixable")->find("audioRoute");
+        CHECK(route_save.pads == 1 && route.find("destination")->text == "2");
+        // an empty pad (no instrument in the map): the instrument of its place
+        Document empty_doc;
+        CHECK(parse(routed, empty_doc).empty());
+        auto empty = std::make_unique<Project>(*before);
+        empty->tracks[0].pads[0] = PadSound {};
+        auto empty_past = std::make_unique<Project>(*empty);
+        empty_past->tracks[0].pads[0].stock_direct = true;
+        MpcProjectMap empty_map = map;
+        empty_map.tracks[0].pad[0].instrument = -1;
+        MpcSave empty_save;
+        save_into_mpc_project(empty_doc, empty_map, *empty, *before_patterns, *empty_past, *before_patterns, empty_save);
+        CHECK(empty_save.pads == 1 && empty_doc.root.find("data")->find("tracks")->items[0].find("program")->find("drum")
+                  ->find("instruments")->items[0].find("mixable")->find("audioRoute")->find("destination")->text == "2");
     }
     { // an end moved to the sample's end (0 in the model): the WAV file's last frame, as the stock app writes it, never 0
         auto cut = std::make_unique<Project>(*before);
@@ -12002,7 +12304,7 @@ void stock_pad_sound() {
     CHECK(ir(FilterKind::Hp1, 0.29f, 0.0f, {0.989548087f, -0.0206853412f, -0.0202529393f, -0.019829575f}));
     // The file's other types (the stock app's two-channel FilterS80 functions run on an impulse).
     CHECK(kind_of_type(1) == FilterKind::Lp1 && kind_of_type(6) == FilterKind::Hp1 && kind_of_type(22) == FilterKind::Bb8);
-    CHECK(kind_of_type(29) == FilterKind::Classic && kind_of_type(23) == FilterKind::Off && kind_of_type(0) == FilterKind::Off);
+    CHECK(kind_of_type(29) == FilterKind::Classic && kind_of_type(23) == FilterKind::Model1 && kind_of_type(0) == FilterKind::Off);
     CHECK(ir(FilterKind::Lp1, 0.5f, 0.0f, {0.0861133561f, 0.0786978453f, 0.071920909f, 0.0657275617f, 0.0600675382f}));
     CHECK(ir(FilterKind::Lp6, 0.5f, 0.25f, {0.0f, 0.0f, 0.0f, 5.48172565e-08f, 5.82949269e-07f}));
     CHECK(ir(FilterKind::Hp8, 0.4f, 0.5f, {0.968794107f, -0.108295783f, -0.114094391f, -0.115350626f, -0.114076138f}));
@@ -12066,6 +12368,7 @@ void stock_pad_sound() {
     project->tracks[0].engine = EngineKind::Sampler;
     project->tracks[0].pads[3].sample = 0; project->tracks[0].pads[3].stock_type = 6; project->tracks[0].pads[5].sample = 0; project->tracks[0].pads[5].stock_type = 23;
     project->tracks[0].pads[4].sample = 0; project->tracks[0].pads[4].stock_direct = true;
+    project->tracks[0].pads[40].stock_direct = true; // an empty pad's route too (Knob FX's list sets all 128)
     project->stock_knob.on = true; project->stock_knob.fx = 8; project->stock_knob.bypass = true;
     project->stock_knob.values[0] = 0.5f; project->stock_knob.values[1] = 0.3f;
     project->stock_comp.on = true; project->stock_comp.insert_off = true;
@@ -12080,6 +12383,7 @@ void stock_pad_sound() {
     CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
     CHECK(back->tracks[0].pads[3].stock_type == 6 && !back->tracks[0].pads[3].stock_direct && !back->tracks[0].pads[2].stock_type);
     CHECK(back->tracks[0].pads[4].stock_direct && !back->tracks[0].pads[4].stock_type && back->tracks[0].pads[5].stock_type == 23);
+    CHECK(back->tracks[0].pads[40].stock_direct && !back->tracks[0].pads[41].stock_direct);
     CHECK(back->stock_knob == project->stock_knob && back->stock_knob.freq() == 0.5f && back->stock_knob.res() == 0.3f);
     CHECK(back->stock_comp == project->stock_comp);
     CHECK(back->tracks[0].pads[3].step_parts[size_t(StockValue::VelSense)] == -128 && back->tracks[0].pads[3].steps[size_t(StockValue::VelSense)] == 64);
@@ -12214,6 +12518,68 @@ void stock_compressor() {
     CHECK(same == in);
 }
 
+// The Compressor's Color stage (engine/stock_comp.h, engine/stock_vibrato.h): the lows split at 100 Hz and driven
+// (1.05 + 1.25 Amount), the highs past it, then the wow (Air::H3M::DoubleVibrato) moving a delay of 1 .. 36 frames at
+// 40 %; its random numbers seeded, so two runs with one seed are equal; the LFOs' wave as the stock app's table.
+void stock_compressor_color() {
+    auto gain_db = [](float hz, bool color, uint64_t seed, std::vector<float>* out) {
+        stock::ColorCompressor comp;
+        stock::CompValues d;
+        d.color = color ? 1.0f : 0.0f;
+        comp.set(d);
+        comp.prepare(44100, stock::ColorCompressor::block);
+        comp.set_seed(seed);
+        std::vector<float> l(88200), r;
+        for (size_t n = 0; n < l.size(); ++n) l[n] = 0.1f * std::sin(float(n) * 6.2831853f * hz / 44100.0f);
+        r = l;
+        const std::vector<float> in = l;
+        for (size_t s = 0; s < l.size(); s += 100) comp.process(&l[s], &r[s], unsigned(std::min<size_t>(100, l.size() - s)));
+        double a = 0, b = 0;
+        for (size_t n = 44100; n < l.size(); ++n) { a += double(l[n]) * l[n]; b += double(in[n]) * in[n]; }
+        if (out) *out = l;
+        return 10 * std::log10(a / b);
+    };
+    std::vector<float> one, two, three;
+    CHECK(std::fabs(gain_db(5000, false, 1, nullptr) + 0.77) < 0.02);
+    CHECK(std::fabs(gain_db(5000, true, 1, &one) + 1.71) < 0.02); // the saturator at Color's mix and drive
+    CHECK(std::fabs(gain_db(40, true, 1, nullptr) + 0.04) < 0.05);  // the lows driven
+    gain_db(5000, true, 1, &two);
+    gain_db(5000, true, 2, &three);
+    CHECK(one == two && one != three);
+    const auto& w = stock::DoubleVibrato::wave();
+    CHECK(w[0] == 0 && w[1250] == -0.71875f && w[2500] == -1.0f && w[7500] == 1.0f && w[5000] == 0);
+    // The wow alone at the Compressor's settings: a 100 Hz sine delayed by 1 .. 36 frames (the phase over 10 ms).
+    stock::DoubleVibrato v;
+    v.set(5, 0);
+    v.set(9, 1);
+    v.set(0, 0.34f);
+    v.prepare(44100, 128);
+    std::vector<float> l(441000), r;
+    for (size_t n = 0; n < l.size(); ++n) l[n] = std::sin(float(n) * 0.0142476f);
+    r = l;
+    // 441000 is not a multiple of 128: the last call is 40 frames (a full 128 wrote 88 frames past both vectors,
+    // which glibc's malloc caught on Linux as "corrupted size vs. prev_size" and the l == r CHECK saw)
+    for (size_t s = 0; s < l.size(); s += 128) v.process(&l[s], &r[s], unsigned(std::min<size_t>(128, l.size() - s)));
+    double lo = 1e9, hi = -1e9;
+    for (size_t s = 44100; s + 441 < l.size(); s += 441) {
+        double c = 0, q = 0;
+        for (size_t n = s; n < s + 441; ++n) {
+            const double ph = double(n) * 0.0142476;
+            c += l[n] * std::sin(ph);
+            q += l[n] * std::cos(ph);
+        }
+        const double d = -std::atan2(q, c) / 0.0142476;
+        lo = std::min(lo, d);
+        hi = std::max(hi, d);
+    }
+    CHECK(lo > -0.5 && lo < 2 && hi > 30 && hi < 37 && l == r);
+    // a call writes its frames and nothing past them
+    std::vector<float> gl(168, 7.0f), gr(168, 7.0f);
+    v.process(gl.data(), gr.data(), 40);
+    CHECK(std::all_of(gl.begin() + 40, gl.end(), [](float x) { return x == 7.0f; }) &&
+          std::all_of(gr.begin() + 40, gr.end(), [](float x) { return x == 7.0f; }) && gl[0] != 7.0f);
+}
+
 // The stock app's Knob FX list (engine/stock_knob_fx.h, stock run kf): its 28 effects, each insert's state as the stock
 // app writes it (an AIR effect's, a list of named values and JUCE's XML), the cards' text at the values read on its
 // screen, the entries sharing AIR Reverb told apart, and the filters' frequencies as the pad filter's cutoff.
@@ -12243,18 +12609,538 @@ void stock_knob_fx_list() {
     CHECK(stock_knob_text(8, 0, 0.5f) == "448" && stock_knob_text(9, 0, 0.5f) == "664" && stock_knob_text(10, 1, 0.5f) == "3.8");
     CHECK(stock_knob_text(12, 2, 0.76f) == "1.91 s" && stock_knob_text(18, 5, 0.25f) == "-24.1 dB" && stock_knob_text(16, 0, 0.25f) == "1x12\"");
     CHECK(stock_knob_text(14, 0, 0.76f) == "+52 %" && stock_knob_text(1, 1, 0.76f) == "76 %" && stock_knob_text(4, 0, 0.5f) == "62 ms");
+    // Each knob's parameter from stock run kf's map writes (each knob its own value): Amp Sim's Drive the first value,
+    // Reverb's Time the fifth, Bus Compressor's Threshold, Ratio and Output in 50, 19 and 30 steps.
+    CHECK(stock_knob_param(16, 1) == 0 && stock_knob_param(4, 1) == 4 && stock_knob_param(11, 2) == 6 && stock_knob_param(11, 3) == 4);
+    CHECK(stock_knob_from_cc(11, 3, 58) == 9 / 19.0f && stock_knob_from_cc(11, 4, 80) == 19 / 30.0f && stock_knob_param(8, 3) == stock_knob_param(8, 0));
+    CHECK(stock_knob_fill(16, 0, 0.25f) == 0.3f && stock_knob_fill(9, 0, 0.13f) == 0.13f && stock_knob_fill(25, 0, 0.5f) == 2 / 3.0f);
     CHECK(stock_knob_label(3, 2) == "-" && stock_knob_param(3, 3) == stock_knob_param(3, 0) && stock_knob_label(11, 3) == "Ratio");
     // AIR Reverb's three entries told apart by the values no knob turns.
     for (unsigned fx : {4u, 5u, 6u}) CHECK(stock_knob_fx_index("AIR Reverb", stock_knob_fx(fx).state) == int(fx));
     CHECK(stock_knob_fx_index("LP Filter", stock_knob_fx(9).state) == 9 && stock_knob_fx_index("Nothing", "") == -1);
     // The filters: LP's Freq 1 the pad filter's top, 0.5 its 664 Hz; HP's 0.5 448 Hz; the others none.
     CHECK(stock_knob_cutoff(9, 1.0f) == 1.0f && std::fabs(stock_knob_cutoff(9, 0.5f) - 0.5068988f) < 1e-5f);
-    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0);
+    CHECK(std::fabs(stock_knob_cutoff(8, 0.5f) - 0.4498283f) < 1e-5f && stock_knob_filter_type(8) == 7 && stock_knob_filter_type(0) == 0 && stock_knob_filter_type(10) == 0);
     std::printf("stock knob fx ok\n");
 }
 
 // The stock app's Pad FX (shell/mpc_effect_state.h Trigger FX, engine/pad_fx_info.h): values read and written, the
 // knobs' CC as the stock app keeps them, its cards' text and Rhythmer's values (stock run p7, CC 0 / 32 / 64 / 127).
+// Pad FX's effects as the stock app plays them (engine/stock_pad_fx.h): what each was read to do.
+void stock_pad_fx_effects() {
+    using stock::PadFxBank;
+    CHECK(PadFxBank::decoded(14) && PadFxBank::decoded(9) && PadFxBank::decoded(2) && PadFxBank::decoded(1) && PadFxBank::decoded(15) &&
+          PadFxBank::decoded(3) && PadFxBank::decoded(0) && PadFxBank::decoded(10) && PadFxBank::decoded(11));
+    auto run = [](PadFxBank& bank, std::vector<float>& l, std::vector<float>& r) {
+        for (size_t at = 0; at < l.size(); at += 100) bank.process(&l[at], &r[at], unsigned(std::min<size_t>(100, l.size() - at)));
+    };
+    { // Delay, 1/4 at 120 BPM, Feedback 49.5: fully wet at amount 1, the echo a beat on, the next at 0.495
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(14, 1);
+        std::vector<float> l(60000), r(60000);
+        l[5000] = 1;
+        run(bank, l, r);
+        CHECK(l[5000] == 0 && l[27050] == 1 && std::fabs(l[49100] - 0.495f) < 1e-6f && r[27050] == 0);
+    }
+    { // Rev Stepper, 1/4 at 120 BPM, Repeats 2: a beat let through, then backwards, then forwards
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(13, 0.5f);
+        std::vector<float> l(70000), r(70000);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = float(i % 22050);
+        run(bank, l, r);
+        CHECK(l[100] == 100 && l[22050] == 22049 && l[44099] == 0 && l[44100] == 0 && l[66149] == 22049 && l[66150] == 0);
+    }
+    { // Flanger at its defaults, amount 1: an impulse on the left as the stock app's VintageFlanger gives it (run on
+      // the Mac): its Mix still 0.5, the echo 12 frames on, both sides fed back 25 frames on
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(2, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.5f && r[0] == 0 && l[12] == 0.439943999f && l[13] == 0.0644724444f && l[25] == 0.0771975443f &&
+              r[25] == l[25] && l[3000] == 8.58908322e-08f);
+    }
+    { // Chorus at its defaults, amount 1: an impulse on the left as the stock app's VintageChorus gives it (run on the
+      // Mac): dry 1 - 0.29 x its Mix (still gliding from 0.5), the delayed sound on both sides about 81 frames on
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(1, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.854894817f && r[0] == 0 && l[81] == 0.0616762415f && r[81] == l[81] && l[80] == 0.0464074947f &&
+              l[3000] == 3.82322662e-09f);
+    }
+    { // Reverb at its defaults, amount 1: an impulse on the left passes as it is, the plate's first output 3149 frames on
+      // as the stock app's DattorroReverbSimplified gives it (run on the Mac)
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(15, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 1 && l[3148] == 0 && l[3149] == -0.0105090598f && r[3149] == -0.00525452988f &&
+              l[3500] == 6.16544348e-05f && r[3999] == -0.0012371965f);
+    }
+    { // Phaser at its defaults, amount 1: an impulse on the left as the stock app's PadControlledPhaser gives it (run
+      // on the Mac), its mix rising from 0 over the first frames
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(3, 1);
+        std::vector<float> l(4000), r(4000);
+        l[0] = 1;
+        run(bank, l, r);
+        CHECK(l[0] == 0.0898620114f && r[0] == -2.22637995e-25f && l[1] == 0.185129017f && l[5] == 0.0441412441f &&
+              l[100] == 0.00416152086f && r[3000] == 2.09731713e-25f);
+    }
+    { // Granulator (PadControlledGranulator's engine) at Density 150.5, Feedback 50 %, Grain Length 105 ms, the amount
+      // 100 / 127, Density 270.1 from the 300th call: the frames as the stock code gives them with its generator at 1
+      // (run on the Mac in 64-frame calls)
+        stock::PadGranulator g;
+        g.prepare(44100);
+        g.random().state = 1;
+        g.set_density(std::fma(0.5f, 299.0f, 1.0f)); g.set_feedback(50.0f); g.set_length(std::fma(0.5f, 190.0f, 10.0f));
+        g.start();
+        std::vector<float> l(44160), r(44160);
+        for (size_t i = 0; i < 44100; ++i) l[i] = float(int((i * 37) % 101) - 50) * 0.01f, r[i] = float(int((i * 53) % 97) - 48) * 0.01f;
+        for (size_t at = 0, call = 0; at < l.size(); at += 64, ++call) {
+            if (call == 300) g.set_density(std::fma(0.9f, 299.0f, 1.0f));
+            g.process(&l[at], &r[at], 64, 100.0f / 127.0f);
+        }
+        CHECK(l[0] == -0.106299222f && r[63] == -0.0148818893f && l[1000] == -0.0340157449f && r[5000] == 0.0956693068f &&
+              l[20000] == 0.140565753f && r[20000] == -0.116384551f && l[30000] == -0.152943566f && r[44099] == -0.296825647f);
+    }
+    { // Granulator through the bank in 100-frame blocks: the sound changed while held; let go, the sound as it is once
+      // the 10 ms mix has fallen
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(11, 1);
+        std::vector<float> l(30000), r(30000), dry(30000);
+        for (size_t i = 0; i < l.size(); ++i) dry[i] = l[i] = r[i] = float(int((i * 37) % 101) - 50) * 0.01f;
+        run(bank, l, r);
+        double moved = 0;
+        for (size_t i = 10000; i < 30000; ++i) moved += std::fabs(double(l[i]) - dry[i]);
+        CHECK(moved > 100);
+        bank.set_amount(11, 0);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = r[i] = dry[i];
+        run(bank, l, r);
+        bool same = true;
+        for (size_t i = 1000; i < 30000; ++i) same = same && l[i] == dry[i] && r[i] == dry[i];
+        CHECK(same && !bank.active(11));
+    }
+    { // Half Speed at its defaults (x2, Mix 100 %): an impulse on the left at frame 1000 comes back at half speed from
+      // frame 1999, through the part's 20 Hz high pass and 20 kHz low pass, as the stock app's Air::H3M::HalfSpeed
+      // gives it (run on the Mac); none of the sound itself is left
+        PadFxBank bank; bank.prepare(44100); bank.set_tempo(120); bank.set_amount(0, 1);
+        std::vector<float> l(4000), r(4000);
+        l[1000] = 1;
+        run(bank, l, r);
+        CHECK(l[1000] == 0 && l[1998] == 0 && l[1999] == 0.202907056f && l[2000] == 0.690823257f && l[2001] == 0.790563822f &&
+              l[2010] == -0.0082446821f && l[3999] == 9.33868505e-05f && r[2000] == 0);
+    }
+    { // LoFi at full amount: Bitcrush 13 bits, a frame held 16 (Decimator 16.5); off, the sound as it comes
+        PadFxBank bank; bank.prepare(44100); bank.set_amount(9, 1);
+        std::vector<float> l(4000), r(4000);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = 0.3f * std::sin(float(i) * 0.01f);
+        auto in = l;
+        run(bank, l, r);
+        CHECK(l[3000] == l[3001] && std::fabs(l[3000] * 8192 - std::round(l[3000] * 8192)) < 1e-3f);
+        PadFxBank off; std::vector<float> l2 = in, r2(4000);
+        run(off, l2, r2);
+        CHECK(l2 == in);
+    }
+}
+
+// The Knob FX insert's Akai plug-ins (engine/stock_akai.h): Auto-Pan (DryWet 0.88, Rate 1), Auto-Wah, Tape Delay, Bus
+// Compressor, Sample Delay and Vintage's four types on impulses, the frames as the stock app's plug-ins and AkaiInsertEffect give them
+// (their code run on the Mac), one 64-frame block late (Sample Delay not); in pieces of 100 frames the same.
+void stock_knob_akai() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(24) && KnobAir::decoded(23) && KnobAir::decoded(11) && KnobAir::decoded(3) && stock::KnobAkai::decoded(24) && stock::KnobAkai::decoded(2) && !stock::KnobAkai::decoded(22));
+    for (unsigned piece : {64u, 100u}) {
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[2] {0.88f, 1.0f};
+        a.start(24, v, 2);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(nonzero == 4 && l[64] == 0.1420000046491623f && r[1064] == 0.0966159924864769f &&
+              l[3064] == 0.1812373697757721f && r[3064] == -0.0987626388669014f);
+    }    for (unsigned piece : {64u, 100u}) { // Auto-Wah at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[6] {0.63f, 0.13f, 0.76f, 0.88f, 0.5f, 0.25f};
+        a.start(23, v, 6);
+        for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+        CHECK(l[63] == 0 && l[64] == 0.24108241498470306f && l[65] == 0.003784828120842576f && l[100] == 0.004003013484179974f &&
+              r[1064] == 0.12054120749235153f && r[1070] == 0.002136797644197941f && l[3064] == 0.06018897891044617f &&
+              r[3100] == -0.0007551566231995821f);
+    }
+    for (unsigned piece : {64u, 100u}) { // Tape Delay: Time 1/16 dotted-ish (0.1875 beats, 4134 frames at 120), Head2 0.5,
+        // Spread 0.88, WowFlut 0.13; Ramp 0.2 glides the time a frame, Ramp 0.63 steps it a block
+        for (float ramp : {0.2f, 0.63f}) {
+            std::vector<float> l(12288, 0.0f), r(12288, 0.0f);
+            l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+            KnobAir a; a.prepare(44100);
+            const float v[11] {0.76f, 0.5f, 1.0f, 0.5f, 0.0f, 0.0f, ramp, 0.88f, 1.0f, 0.5f, 0.13f};
+            a.start(2, v, 11);
+            for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+            if (ramp < 0.5f)
+                CHECK(l[63] == 0 && l[64] == 0.24000000953674316f && l[4198] == 0.04932306706905365f && l[4200] == 0.1743893325328827f &&
+                      l[7835] == 7.39639945095405e-05f && r[7835] == 4.88280818444764e-07f && l[8340] == 0.029863232746720314f &&
+                      l[11000] == -0.0014842000091448426f && r[11000] == 0.0014842000091448426f);
+            else
+                CHECK(l[64] == 0.24000000953674316f && l[4198] == 0.014772272668778896f && l[4200] == 0.1719605177640915f &&
+                      l[7835] == 7.434796134475619e-05f && r[7835] == 4.975713636667933e-07f && l[8340] == 0.06310665607452393f &&
+                      l[11000] == -0.001621438656002283f && r[11000] == 0.001621438656002283f);
+        }
+    }
+    { // Bus Compressor at the stock run's set values
+        std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+        l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+        KnobAir a; a.prepare(44100);
+        const float v[7] {0.25f, 0.88f, 0.0f, 0.6333333f, 0.1052632f, 0.5f, 0.76f};
+        a.start(11, v, 7);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        CHECK(l[64] == 4.050815105438232f && r[1064] == 2.025407552719116f && l[3064] == 1.012703776359558f && r[3064] == -1.012703776359558f);
+    }
+    for (unsigned piece : {64u, 100u}) { // Vintage: MPC3000, MPC60, SP1200, SP1200 ring at the stock run's 1.0, 0.1, 0.6
+        float out[4][7];
+        const unsigned at[7] {64, 65, 70, 1064, 1066, 1100, 3200};
+        for (unsigned type = 0; type < 4; ++type) {
+            std::vector<float> l(4096, 0.0f), r(4096, 0.0f);
+            l[0] = 1; r[1000] = 0.5f; l[3000] = 0.25f; r[3000] = -0.25f;
+            KnobAir a; a.prepare(44100);
+            const float v[4] {float(type) / 3.0f, 1.0f, 0.1f, 0.6f};
+            a.start(25, v, 4);
+            for (size_t i = 0; i < l.size(); i += piece) a.process(&l[i], &r[i], unsigned(std::min<size_t>(piece, l.size() - i)));
+            for (unsigned k = 0; k < 7; ++k) out[type][k] = (k >= 3 && k <= 5) ? r[at[k]] : l[at[k]];
+            CHECK(l[63] == 0);
+        }
+        CHECK(out[0][0] == 0.5819595456123352f && out[0][1] == 0.6245435476303101f && out[0][2] == 0.14159736037254333f &&
+              out[0][4] == -0.13647869229316711f && out[0][6] == 0.00010560798546066508f);
+        CHECK(out[1][0] == 0.5310940146446228f && out[1][4] == -0.1315622180700302f && out[1][5] == 0.0034605260007083416f &&
+              out[1][6] == -0.0003128379466943443f);
+        CHECK(out[2][0] == 0 && out[2][2] == -0.3579210937023163f && out[2][4] == 0.01025421917438507f &&
+              out[2][6] == -0.0004882961511611938f);
+        CHECK(out[3][3] == 0.07634544372558594f && out[3][4] == 0.018566131591796875f && out[3][5] == 0);
+    }
+    { // Sample Delay (not late; the stock app's own code nulls stock run kf's takes exactly): Left 0.13, Right 0.63 at
+      // 44.1 kHz read 1433 and 6945 frames back; at the start the dry sound fades into the delayed one over 512 frames
+        std::vector<float> l(8192, 0.0f), r(8192, 0.0f);
+        l[0] = 1; r[1000] = 0.5f;
+        KnobAir a; a.prepare(44100);
+        const float v[4] {0.13f, 0.63f, 0.0f, 0.0f};
+        a.start(3, v, 4);
+        for (size_t i = 0; i < l.size(); i += 100) a.process(&l[i], &r[i], unsigned(std::min<size_t>(100, l.size() - i)));
+        unsigned nonzero = 0;
+        for (size_t i = 0; i < l.size(); ++i) nonzero += (l[i] != 0) + (r[i] != 0);
+        CHECK(l[0] == 1.0f && l[1433] == 1.0f && r[7945] == 0.5f && nonzero == 3);
+    }
+}
+
+// FlavourMKII's parts (engine/stock_flavour.h), the frames as the stock app's parts give them (their code run on the
+// Mac): ProfiledEQ's profile 29 at full depth on an impulse each side, ProfiledDistortion's model 0 on a 440 Hz sine,
+// VinylNoise at depth 0.9 with the generator at 5; and the Knob FX insert's Vinyl and Tape Emulator play.
+void stock_flavour() {
+    std::vector<float> il(4096, 0.0f), ir(4096, 0.0f), ol(4096), orr(4096);
+    il[0] = 1; ir[1000] = 0.5f;
+    {
+        stock::AirRandom g;
+        stock::ProfiledEQ eq(&g);
+        eq.set(0, 1); eq.set(2, 0.9354839f);
+        eq.prepare(44100, 64);
+        for (size_t i = 0; i < 4096; i += 64) eq.process(&il[i], &ir[i], &ol[i], &orr[i], 64);
+        CHECK(ol[0] == 0.149265453f && ol[1] == 0.444490552f && ol[10] == -0.00656605698f && ol[100] == -0.0122914892f &&
+              orr[1001] == 0.222245276f && orr[1100] == -0.00614574458f);
+    }
+    {
+        stock::AirRandom g;
+        stock::VinylNoise vn(&g);
+        g.state = 5;
+        vn.set(0, 0.9f);
+        vn.prepare(44100, 64);
+        for (size_t i = 0; i < 4096; i += 64) vn.process(&il[i], &ir[i], &ol[i], &orr[i], 64);
+        CHECK(ol[1000] == 0.0280960891f && orr[3000] == 0.0127165439f && ol[4000] == -0.00103171251f);
+    }
+    {
+        std::vector<float> sl(8192), sr(8192), dl(8192), dr(8192);
+        for (size_t i = 0; i < sl.size(); ++i) sl[i] = sr[i] = float(0.3 * std::sin(2 * 3.141592653589793 * 440 * double(i) / 44100));
+        stock::AirRandom g;
+        stock::ProfiledDistortion pd(&g);
+        pd.set(0, 0.5f); pd.set(2, 0); pd.set(3, 1);
+        pd.prepare(44100, 64);
+        for (size_t i = 0; i < sl.size(); i += 64) pd.process(&sl[i], &sr[i], &dl[i], &dr[i], 64);
+        CHECK(dl[100] == -0.00428419281f && dl[1000] == -0.0400263891f && dr[5000] == -0.290786326f && dr[8000] == -0.215830281f);
+    }
+    for (unsigned fx : {26u, 27u}) {
+        static stock::KnobAir k;
+        k.prepare(44100);
+        const float v[3] {0.5f, 0.5f, 0.3f};
+        k.start(fx, v, 3);
+        std::vector<float> l(44100), r(44100);
+        for (size_t i = 0; i < l.size(); ++i) l[i] = r[i] = float(0.3 * std::sin(2 * 3.141592653589793 * 220 * double(i) / 44100));
+        for (size_t i = 0; i < l.size(); i += 128) k.process(&l[i], &r[i], unsigned(std::min<size_t>(128, l.size() - i)));
+        double e = 0, peak = 0;
+        for (size_t i = 22050; i < l.size(); ++i) e += double(l[i]) * l[i], peak = std::max(peak, double(std::fabs(l[i])));
+        const double rms = std::sqrt(e / 22050);
+        CHECK(rms > 0.05 && rms < 0.5 && peak < 1.5);
+    }
+}
+
+// The Knob FX insert's AIR effects (engine/stock_air.h): Phaser at its defaults (Ninety) and at Tron, Feedback 0.7,
+// Tube Drive, Ensemble, Delay, Diff Delay, Spring Reverb and Noise Gate, an impulse each side, the frames as the stock app's parts give them (their code run on the Mac);
+// the insert in pieces of any size plays as in the stock app's 64-frame calls.
+void stock_knob_air() {
+    using stock::KnobAir;
+    CHECK(KnobAir::decoded(15) && KnobAir::decoded(17) && KnobAir::decoded(19) && KnobAir::decoded(21) && KnobAir::decoded(22) && KnobAir::decoded(0) && KnobAir::decoded(7) && KnobAir::decoded(1) && KnobAir::decoded(20) && !KnobAir::decoded(9) && KnobAir::decoded(2) && KnobAir::decoded(26) && KnobAir::decoded(27) && KnobAir::decoded(25) && !KnobAir::decoded(9));
+    auto impulse = [](std::vector<float>& l, std::vector<float>& r) {
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f); l[0] = 1; r[1000] = 0.5f;
+    };
+    std::vector<float> l, r;
+    {
+        stock::VintagePhaser p; p.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[1] == -1.7813314116210677e-05f && l[2] == 0.002603719010949135f && l[10] == 4.4965597112422984e-07f &&
+              r[0] == 7.499999732374363e-09f && r[1000] == 0.48321110010147095f && r[1001] == -0.27962982654571533f &&
+              r[1010] == -0.05295027047395706f && l[1000] == 1.4629931044396471e-08f);
+        stock::VintagePhaser t; t.prepare(44100); t.set(5, 1); t.set(2, 0.7f);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.75f && l[5] == -0.04952246695756912f && l[300] == -7.919380550447386e-06f && r[1003] == -0.07801540195941925f);
+    }
+    { // Tube Drive at Drive 0.13, Headroom 0.63, Saturation 0.88 (Air::H3M::TubeDrive run on the Mac)
+        stock::TubeDrive d; d.prepare(44100); d.set(0, 0.13f); d.set(1, 0.63f); d.set(2, 0.88f);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.2704668939113617f && l[1] == -0.10312356054782867f && l[5] == -0.08262021839618683f && r[0] == -5.432733374277632e-09f &&
+              r[1000] == 0.25864508748054504f && r[1001] == -0.03591368719935417f && l[4000] == 8.272186278190929e-07f);
+    }
+    { // Ensemble at Rate 0.25, Delay 0.13, Shimmer 0.63, Width 0.88, Mix 0.76 (Air::H3M::Ensemble run on the Mac)
+        stock::Ensemble e; e.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.25f}, {2, 0.13f}, {3, 0.63f}, {4, 0.88f}, {5, 0.76f}}) e.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) e.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.43748903274536133f && r[0] == 0 && l[1052] == 0.036244846880435944f && r[1052] == 0.03624486178159714f &&
+              l[1104] == 0.004826992284506559f && r[1000] == 0.21478921175003052f && l[3000] == 8.063897780630214e-07f);
+    }
+    { // Delay with Sync off, Time 0.1 (903 frames), Feedback 0.5, Reso 0.4 at 0.3, Low Cut 0.2, Width 0.7, Mix 0.6
+      // (Air::H3M::FinalDelay run on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::FinalDelay d; d.value[1] = 0; d.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) d.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true, true);
+        CHECK(l[0] == 0.9997387528419495f && l[1] == 0 && r[1000] == 0.40557703375816345f && r[1903] == 0.02577589638531208f &&
+              l[1903] == 0.20123976469039917f && l[1910] == 0.001854627626016736f && r[2808] == 0.0030776436906307936f &&
+              l[4000] == -2.0030916857649572e-05f);
+        KnobAir a; a.tempo(120);
+        float v[10] {0.44f, 0, 0.5f, 0.4f, 1, 0, 0.5f, 0, 1, 0.5f};
+        a.start(0, v, 10);
+        for (auto [n, x] : {std::pair<unsigned, float>{0, 0.1f}, {3, 0.5f}, {5, 0.4f}, {6, 0.3f}, {7, 0.2f}, {8, 0.7f}, {9, 0.6f}}) a.set(n, x);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
+    }
+    { // Spring Reverb at RevTime 0.5, Diffusion 0.63, Width 0.13, Mix 0.76 (Air::H3M::SpringReverb run on the Mac). The
+      // spring's responses come from the stock app (STOCK_APP, else the MPC's path); with none, no spring: the dry part.
+        int taps = 0;
+        CHECK(!stock::load_spring_ir("/nonexistent/MPC Sample") && !stock::spring_ir_loaded() && !stock::spring_ir(true, taps) && taps == 0);
+        const char* app = std::getenv("STOCK_APP");
+        const bool have = stock::load_spring_ir(app ? app : stock::stock_app_path);
+        if (!have) {
+            stock::SpringReverb dry; dry.prepare(44100);
+            for (auto [n, v] : {std::pair<unsigned, float>{1, 0.5f}, {3, 0.63f}, {4, 0.13f}, {5, 0.76f}}) dry.set(n, v);
+            impulse(l, r);
+            for (size_t i = 0; i < l.size(); i += 64) dry.process(&l[i], &r[i], 64, true);
+            float wet = 0;
+            for (size_t i = 2; i < l.size(); ++i) if (i != 1000 && i != 1001) wet = std::max({wet, std::fabs(l[i]), std::fabs(r[i])});
+            CHECK(l[0] == 0.7497622966766357f && wet < 1e-5f);
+            std::puts("stock_knob_air: no stock app (STOCK_APP), Spring Reverb's spring not checked");
+        }
+        CHECK(!have || (stock::spring_ir(true, taps) && taps == 266 && stock::spring_ir(false, taps) && taps == 244));
+        stock::SpringReverb sp; sp.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{1, 0.5f}, {3, 0.63f}, {4, 0.13f}, {5, 0.76f}}) sp.set(n, v);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) sp.process(&l[i], &r[i], 64, true);
+        if (have) CHECK(l[0] == 0.7497622966766357f && r[1000] == 0.28908130526542664f && l[114] == -0.00010683623986551538f &&
+              l[115] == -0.0002430090244160965f && l[2000] == -0.0011823037639260292f && r[3000] == 0.0011247362708672881f &&
+              l[4095] == 0.0005710780387744308f);
+    }
+    { // Diff Delay with Sync off, Delay 0.1, HiDamp 0.6, Diffusion 0.63 (Air::H3M::DiffusorDelayMKII run on the Mac)
+        stock::DiffusorDelay dd;
+        dd.value[1] = 0.1f; dd.value[3] = 0.6f; dd.value[4] = 0.63f; dd.value[5] = 0;
+        dd.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) dd.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.8399999737739563f && r[1000] == 0.4248875081539154f && l[299] == 0.00876228790730238f &&
+              l[3000] == 0.001767555484548211f && r[4095] == -0.0001712100929580629f);
+    }
+    { // Multi-Chorus at Rate 0.25, PreDelay 0.63, Voices 0.13, Mix 0.76, and at Depth 0.8, Voices 1 (Air::H3M::MultiChorus run
+      // on the Mac); KnobAir in pieces of 100 frames plays the same
+        stock::MultiChorus c;
+        c.value[0] = 0.25f; c.value[2] = 0.63f; c.value[5] = 0.13f; c.value[7] = 0.76f;
+        c.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) c.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.3911004662513733f && r[1000] == 0.19555023312568665f && r[1500] == 0.05273766815662384f &&
+              r[1628] == 0.11533519625663757f && r[1631] == -0.004908157046884298f && l[4000] == 8.918016101233661e-05f);
+        stock::MultiChorus d;
+        d.value[1] = 0.8f; d.value[5] = 1;
+        d.prepare(44100);
+        impulse(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) d.process(&l[i], &r[i], 64, true);
+        CHECK(l[0] == 0.7071001529693604f && r[1414] == 0.025452617555856705f && r[1657] == 0.07863503694534302f &&
+              r[1928] == -0.02396504394710064f && l[4000] == 6.0386784753063694e-05f);
+        KnobAir a;
+        const float v[8] {0.5f, 0.8f, 0.5f, 1, 0, 1, 1, 0.5f};
+        a.start(20, v, 8);
+        std::vector<float> l2, r2;
+        impulse(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(l2 == l && r2 == r);
+    }
+    { // Noise Gate at Threshold 0.9, Attack 0.3, Hold 0.05, Release 0.2, Depth 0.5 on a sine that stops (its code run on the Mac)
+        stock::NoiseGate g; g.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.05f}, {3, 0.2f}, {4, 0.5f}}) g.set(n, v);
+        l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+        for (size_t i = 0; i < 2000; ++i) { l[i] = float(0.3 * std::sin(double(i) * 0.05)); r[i] = l[i] * 0.5f; }
+        g.process(l.data(), r.data(), 4096);
+        CHECK(l[3] == 0.04343758523464203f && r[3] == 0.021718792617321014f && l[40] == 0.1790333390235901f &&
+              l[1999] == -0.0001646492164582014f && l[3000] == 0 && r[2500] == 0);
+    }
+    { // Transient at Attack 0.13, AttackLength 0.63, Sustain 0.88 and at Attack 0.9, AttackLength 0.3, Sustain 0.2,
+      // Output 0.8 (Limit on), on a sine that stops and comes back louder (Air::H3M::Transient prepared twice, as the
+      // stock app does, run on the Mac); KnobAir in pieces of 100 frames plays the part given its values before prepare
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        stock::Transient t; t.prepare(44100); t.set(0, 0.13f); t.set(1, 0.63f); t.set(2, 0.88f);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) t.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.010497119277715683f && r[100] == -0.02700124680995941f && l[1499] == -0.12978053092956543f &&
+              l[2000] == -0.3038193881511688f && r[2010] == -0.00928798969835043f && l[2100] == -0.5823211669921875f &&
+              l[3000] == -0.42892587184906006f && l[3600] == 0);
+        stock::Transient u; u.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) u.set(n, v);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) u.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.34469306468963623f && l[100] == -1.0f && r[100] == -0.6141830682754517f && l[2000] == -0.9976050853729248f &&
+              r[2010] == -0.030544402077794075f && r[2100] == -0.9702591896057129f && r[3000] == -0.7814046144485474f);
+        stock::Transient w; // the values before prepare, as the insert sets them
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.9f}, {1, 0.3f}, {2, 0.2f}, {3, 0.8f}}) w.value[n] = v;
+        w.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) w.process(&l[i], &r[i], 64, true);
+        KnobAir a;
+        const float v[5] {0.9f, 0.3f, 0.2f, 0.8f, 1.0f};
+        a.start(14, v, 5);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(14) && l2 == l && r2 == r);
+    }
+    { // Limiter at Gain 0.6 (+16.8 dB), Ceiling 0.8 (-4.9 dB), Release 0.3 on the same bursts (Air::H3M::Maximizer
+      // run on the Mac after the 'limt' message AirLimiter sends it); KnobAir in pieces of 128 frames plays the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[6] {0.6f, 0.8f, 0.0f, 0.3f, 0.0f, 0.0f};
+        stock::Maximizer m;
+        for (unsigned n = 0; n < 6; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0 && r[100] == -0.2813911736011505f && l[700] == -0.026060769334435463f &&
+              l[1499] == -0.4281342625617981f && l[1510] == 0.00015734744374640286f && l[2000] == 0.00014082336565479636f &&
+              r[2010] == -0.23588933050632477f && l[2100] == -0.46939516067504883f && r[3000] == -0.26466280221939087f &&
+              l[3600] == 3.215702963643707e-05f);
+        KnobAir a;
+        a.start(12, v, 6);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 128) a.process(&l2[i], &r2[i], 128);
+        CHECK(KnobAir::decoded(12) && l2 == l && r2 == r);
+    }
+    { // Amp Sim at stock run kf's e16-set values (Drive 0.5, SoftClip 0.76, Bass 0.13, Mid 0.63, Treble 0.88, CabModel
+      // 0.25: 1x12") on the same bursts (Air::H3M::AmpSimulator run on the Mac); KnobAir in pieces of 100 frames plays
+      // the same
+        auto bursts = [](std::vector<float>& l, std::vector<float>& r) {
+            l.assign(4096, 0.0f); r.assign(4096, 0.0f);
+            for (size_t i = 0; i < 1500; ++i) l[i] = float(0.3 * std::sin(double(i) * 0.05));
+            for (size_t i = 2000; i < 3500; ++i) l[i] = float(0.6 * std::sin(double(i) * 0.05));
+            for (size_t i = 0; i < 4096; ++i) r[i] = l[i] * 0.5f;
+        };
+        const float v[11] {0.5f, 0.76f, 0.0f, 0.0f, 0.13f, 0.63f, 0.5f, 0.88f, 0.5f, 0.25f, 1.0f};
+        stock::AmpSimulator m;
+        for (unsigned n = 0; n < 11; ++n) m.value[n] = v[n];
+        m.prepare(44100);
+        bursts(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) m.process(&l[i], &r[i], 64, true);
+        CHECK(l[5] == 0.06994640082120895f && r[100] == -0.08460615575313568f && l[700] == -0.0968773290514946f &&
+              l[1499] == -0.014205891638994217f && l[1510] == 0.008153455331921577f && l[2000] == -0.001310367719270289f &&
+              r[2010] == 0.023551970720291138f && l[2100] == -0.23114372789859772f && r[3000] == -0.017072241753339767f &&
+              l[3600] == 0.03754332289099693f);
+        KnobAir a;
+        a.start(16, v, 11);
+        std::vector<float> l2, r2;
+        bursts(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        CHECK(KnobAir::decoded(16) && l2 == l && r2 == r);
+    }
+    { // Pumper at Depth 0.76, Attack 0.13, Hold 0.63, Release 0.88, Shape 0.5, Speed 0.25 (a beat) on a constant, the
+      // transport at 120 BPM from 0 (Air::H3M::Pumper run on the Mac with the position in its settings each 64 frames):
+      // its count first runs out at 22050 frames, a beat in, and it pumps there; KnobAir in pieces of 100 frames, given
+      // the position at each, plays the same
+        const double bpf = 120.0 / 60.0 / 44100.0;
+        auto level = [](std::vector<float>& l, std::vector<float>& r) { l.assign(48000, 0.5f); r.assign(48000, -0.25f); };
+        stock::Pumper p; p.prepare(44100);
+        for (auto [n, v] : {std::pair<unsigned, float>{0, 0.76f}, {1, 0.13f}, {2, 0.63f}, {3, 0.88f}, {4, 0.5f}, {5, 0.5f}, {6, 0.25f}}) p.set(n, v);
+        level(l, r);
+        for (size_t i = 0; i < l.size(); i += 64) p.process(&l[i], &r[i], 64, double(i) * bpf, 0);
+        CHECK(l[22050] == 0.5f && l[22051] == 0.4964984059333801f && r[22100] == -0.17665784060955048f &&
+              l[23000] == 0.03346509113907814f && l[40000] == 0.3889410197734833f && l[44101] == 0.4564656913280487f &&
+              r[44200] == -0.1208597794175148f && l[47000] == 0.033467311412096024f);
+        KnobAir a;
+        const float v[7] {0.76f, 0.13f, 0.63f, 0.88f, 0.5f, 0.5f, 0.25f};
+        a.start(13, v, 7);
+        std::vector<float> l2, r2;
+        level(l2, r2);
+        for (size_t i = 0; i < l2.size(); i += 100) {
+            a.position(double(i) * bpf);
+            a.process(&l2[i], &r2[i], unsigned(std::min<size_t>(100, l2.size() - i)));
+        }
+        CHECK(KnobAir::decoded(13) && l2 == l && r2 == r);
+    }
+    for (unsigned fx : {15u, 17u, 19u, 21u, 22u}) {
+        const float phaser[7] {0.25f, 0.5f, 0.63f, 0.5f, 0.0f, 0.13f, 0.76f}, flanger[5] {0.25f, 0.5f, 0.13f, 0.5f, 0.76f};
+        const float* values = fx == 22 ? flanger : phaser;
+        std::vector<float> l2, r2;
+        KnobAir a, b;
+        const unsigned count = fx == 21 || fx == 15 ? 7 : fx == 22 ? 5 : fx == 19 ? 6 : 4;
+        a.start(fx, values, count); b.start(fx, values, count);
+        impulse(l, r); impulse(l2, r2);
+        for (size_t i = 0; i < l.size(); i += 64) a.process(&l[i], &r[i], 64);
+        for (size_t i = 0; i < l2.size();) { unsigned n = unsigned(std::min<size_t>(37, l2.size() - i)); b.process(&l2[i], &r2[i], n); i += n; }
+        CHECK(l == l2 && r == r2 && (fx == 15 || l[0] != 1.0f));
+    }
+}
+
+// The pad filter's Vocal 1-3 (stock_pad.h): Vocal 3 at cutoff 0.5, Reso 0.3, an impulse's first frame as the stock
+// app's function gives it (its four bands' g and d read from the stock code run on the Mac).
+void stock_pad_vocal() {
+    using namespace stock;
+    CHECK(kind_of_type(26) == FilterKind::Vocal1 && kind_of_type(28) == FilterKind::Vocal3 && kind_of_type(23) == FilterKind::Model1 && kind_of_type(25) == FilterKind::Model3);
+    (void)filter_tables(44100);
+    Filter f;
+    f.start(FilterKind::Vocal3, 0.5f, 0.3f, 44100);
+    float l = 1, r = 0;
+    f.process(l, r);
+    const float g[4] {0.010619135573506355f, 0.03185984119772911f, 0.053107716143131256f, 0.0743674784898758f};
+    const float d[4] {0.9980448484420776f, 0.9939899444580078f, 0.9897451996803284f, 0.9853148460388184f};
+    const float want = (0.6f * d[0] * g[0] + 0.2f * d[2] * g[2]) + (0.3f * d[1] * g[1] + 0.1f * d[3] * g[3]);
+    CHECK(std::fabs(l - want) < 1e-8f && r == 0);
+}
+
 void stock_pad_fx_values() {
     const std::string xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?> <PluginState><param id=\"Half Speed Latch\" value=\"0.0\"/>"
         "<param id=\"Half Speed 1\" value=\"0.5\"/><param id=\"Half Speed 2\" value=\"1.0\"/><param id=\"Half Speed 3\" value=\"0.5\"/>"
@@ -12535,7 +13421,10 @@ void stock_song() {
     std::puts("stock song ok");
 }
 
-int main() {
+static void* run_tests(void*) {
+    tape_timeline_tests();
+    halfband_tests();
+    sample_cents_kept();
     xpj_document_round_trip();
     xpj_upgrade_layout();
     xpj_stock_writes();
@@ -12551,7 +13440,13 @@ int main() {
     stock_pad_sound();
     flex_beat_state();
     stock_compressor();
+    stock_compressor_color();
     stock_pad_fx_values();
+    stock_pad_fx_effects();
+    stock_knob_air();
+    stock_flavour();
+    stock_knob_akai();
+    stock_pad_vocal();
     stock_knob_fx_list();
     mpc_project_save_sample_names();
     empty_pads_round_trip();
@@ -12618,6 +13513,7 @@ int main() {
     stream_pager();
     parallel_render();
     render_worker_setup();
+    render_pool_early_stop();
     one_dispatch();
     loops_and_buses_parallel();
     overload_guard();
@@ -12626,6 +13522,7 @@ int main() {
     sampler_zones();
     keygroup_glide();
     keygroup_split();
+    keygroup_wav_keys_apart();
     live_pad_values();
     note_pitches();
     looper_engine();
@@ -12655,10 +13552,25 @@ int main() {
     pad_mute_lane();
     layouts();
     host_sequencer();
+    stock_knob_on_time();
+    stock_vst2_effects();
     solo_empty_track();
     audition_level_host();
     drum_racks();
     sequenced_legato();
     audio_quality();
     std::puts("core ok");
+    return nullptr;
+}
+
+// The tests run on a thread of their own with a 64 MB stack: an EngineHost is 4.3 MB, and a test holding one that
+// calls a helper holding another passes the 8 MB a main thread gets on Linux (and macOS's 8 MB too).
+int main() {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, size_t(64) << 20);
+    pthread_t tests;
+    if (pthread_create(&tests, &attr, run_tests, nullptr) != 0) { std::fprintf(stderr, "no test thread\n"); return 1; }
+    pthread_join(tests, nullptr);
+    pthread_attr_destroy(&attr);
 }

@@ -7,6 +7,7 @@
 #include "runtime/inventory.h"
 #include "runtime/options.h"
 #include "runtime/run_app.h"
+#include "rhythmer/engine/stock_spring_ir.h"
 #include "rhythmer/rhythmer_app.h"
 #include "rhythmer/tools.h"
 #include <sys/stat.h>
@@ -17,6 +18,10 @@
 
 int main(int argc, char** argv) {
     umask(0077);
+    // Spring Reverb's spring, read from the stock app on this MPC (no Akai data ships with Rhythmer).
+    if (!rhythmer::stock::load_spring_ir())
+        std::cerr << "rhythmer: no stock app 1.4.0.8 at " << rhythmer::stock::stock_app_path
+                  << ": Spring Reverb runs without its spring\n";
     try {
         if (auto code = rhythmer::run_tool(argc, argv)) return *code;
         auto options = parse_options(argc, argv, "rhythmer");

@@ -40,6 +40,24 @@ bool Context::queue_project_save(const std::string& path, bool recovery, bool ne
     PluginStates states;if(plugins)states=plugins->states();
     save_bytes=rhythmer::save_project(*copy,patterns,&states,&prints);
     write_jams(save_bytes,jams);
+    save_linked_bytes.clear();
+    save_samples.clear();
+    save_sample_chops.clear();
+    if (!recovery) {
+        save_samples = plan_collect(*copy, path, [this](unsigned slot) {
+            for (const auto& pending : pending_files) if (pending.slot == int(slot)) return true;
+            return false;
+        });
+        if (!save_samples.empty()) {
+            for (const auto& [slot, chop] : chops_due)
+                for (const auto& sample : save_samples)
+                    if (sample.slot == slot) save_sample_chops.emplace_back(sample.to, chop);
+            name_copies(*copy, save_samples);
+            save_linked_bytes = std::move(save_bytes);
+            save_bytes = rhythmer::save_project(*copy, patterns, &states, &prints);
+            write_jams(save_bytes, jams);
+        }
+    }
     if(recovery){recovery_file::append_origin(save_bytes,recovered_project?recovery_origin:project_path);recovery_file::append_text(save_bytes,"RCMP",slot);}
     save_from=project_path.empty()?audio_staging_from:project_path;
     save_target=path;save_id=id;save_is_recovery=recovery;save_pending=true;save_queued=false;last_save_failed=false;++save_ticket;
@@ -130,13 +148,14 @@ void Context::project_save_tick() {
     }
     if(save_pending&&!save_queued&&!(library&&library->loops_busy())) {
         if(library&&library->loop_save_errors()!=save_loop_errors){save_pending=false;last_save_failed=true;after_project_save=0;after_project_path.clear();notice("Loop save failed: project was not replaced");return;}
-        save_queued=store->save(save_target,std::move(save_bytes),save_from,save_is_recovery,save_ticket,save_media);
+        save_queued=store->save(save_target,std::move(save_bytes),save_from,save_is_recovery,save_ticket,save_media,
+                                 std::move(save_linked_bytes), std::move(save_samples), std::move(save_sample_chops));
         if(!save_queued){save_pending=false;last_save_failed=true;notice("Save queue full: try SAVE again");after_project_save=0;after_project_path.clear();}
     }
     while(auto result=store->take_save_result()) {
         if(!result->moved_from.empty()) {
             bool current=project_path==result->moved_from;
-            if(current)project_path=result->path;
+            if(current) { samples_follow_project(project, result->moved_from, result->path); project_path=result->path; }
             if(recovered_project&&recovery_origin==result->moved_from){recovery_origin=result->path;current=true;}
             if(current)std::snprintf(project.name,sizeof(project.name),"%s",fs::path(result->path).stem().c_str());
             continue;

@@ -38,6 +38,16 @@ struct AppProfile {
     // Rhythmer's release zips on the card (or sent from the web page) offered and installed (shell/update.h). Off for
     // an app without releases of its own yet: a Rhythmer zip would install Rhythmer in its place.
     bool card_updates = true;
+    // The app's own releases for card updates: its folder under the card's autorun/ (sd-update.sh's PACKAGE), its --app
+    // name, and the Ed25519 public key (PEM) its releases are signed with. Null key: Rhythmer's (shell/update.h).
+    const char* update_package = "rhythmer";
+    const char* update_app = "rhythmer";
+    const char* release_key = nullptr;
+    // Rhythmer's web page (web/web_app.h) on port 80, in place of the stock web server, and rhythmer.local. Off: no web
+    // page is started and the stock web server keeps running.
+    bool web_page = true;
+    // Rhythmer's boot animation (ui/boot.h) over the first frames. Off: the app's first frame at once.
+    bool boot_animation = true;
     // The wheel on Trim's Start, End and loop point as the stock app turns it (shell/zoom_view.h stock_trim_step): a
     // hundredth of the view a detent, no faster for a quick spin. Off: Rhythmer's 1024th of the view, spins going further.
     bool stock_trim_wheel = false;
@@ -124,8 +134,18 @@ struct AppProfile {
     // kept as the project's insert on the drum track's submix (Project::stock_knob) and heard on the kit's pads that go
     // through it whether the mode is on or not; K1-K3 and Shift + K1-K3 its parameters on its knobs' 0..127 (on the list
     // page always, elsewhere while the mode is on); its pads the kit's routes through the submix (PadSound::stock_direct,
-    // all 128: with all on, a pad leaves that pad alone on; B2 all on), B3 the insert off.
+    // all 128: with all on, a pad leaves that pad alone on; B2 all on), B3 the insert off. Phase 9: the card's VST2
+    // effects after the 28 (core shell/stock_vst2.h), each played by the plug-in rack's entry Project::stock_knob names,
+    // a VST2 plug-in's state kept as JUCE's fxb (plugin/vst2_instance.h useFxbState) as the stock app's files keep it.
     bool stock_knob_fx = false;
+    // The fader as the stock app's (sample-purist docs/PLAN.md, phase 8; shell/stock_fader.h): one target for the app,
+    // Settings::stock_fader_target (the settings file's AC50FaderProperties.TargetMapping) on the selected pad, on or off
+    // by Settings::stock_fader_on (.Enabled), on every page but Step Edit; no page jobs, no learning from the pots, no
+    // lock or pin; its takeover and light the stock app's.
+    bool stock_fader = false;
+    // MIDI Config as the stock app's (sample-purist docs/PLAN.md, phase 8): the app draws it and takes its wheel, Push
+    // and keys (UiState::midi_editing, usage_open); no K1 card.
+    bool stock_midi_config = false;
     // The rows a plug-in's own screen gets (sdk/sample-plugin-sdk, sample_screen.h): its page under B1-B3 and an
     // effect's strip under the chain's slots, both down to the screen's bottom. An app whose top row or chain row is
     // another height sets its own, within the SDK's limits (sample_host::screen_size_ok); skin pages drawn for
@@ -154,6 +174,8 @@ inline bool stock_song() { return app_profile().stock_song; }
 inline bool stock_comp() { return app_profile().stock_comp; }
 inline bool stock_pad_fx() { return app_profile().stock_pad_fx; }
 inline bool stock_knob_fx() { return app_profile().stock_knob_fx; }
+inline bool stock_fader() { return app_profile().stock_fader; }
+inline bool stock_midi_config() { return app_profile().stock_midi_config; }
 
 // An .xpj open as itself under stock_projects: SAVE writes into it, nothing else does.
 inline bool stock_project_path(const std::string& path) {

@@ -32,6 +32,8 @@ std::map<std::string, Kept>& zips = *new std::map<std::string, Kept>;
 std::map<std::string, Art>& arts = *new std::map<std::string, Art>;     // art_for's answers
 std::map<std::string, Kind>& kinds = *new std::map<std::string, Kind>;  // program_kind's
 std::map<std::string, Drum>& drums = *new std::map<std::string, Drum>;  // drum_program's
+struct Held { fs::file_time_type when {}; unsigned packs = 0; };
+std::map<std::string, Held>& held = *new std::map<std::string, Held>;  // pack_folders' answers
 std::set<std::string>& reading = *new std::set<std::string>;           // folders and .xpns a thread is reading now
 std::condition_variable& read_done = *new std::condition_variable;     // one of them is in
 std::deque<Soon>& soon = *new std::deque<Soon>;                        // read_soon's, for packs' own thread
@@ -40,6 +42,7 @@ bool reader_started = false;
 std::string& card = *new std::string;
 std::string& samples = *new std::string;
 std::atomic<bool> keygroups_wanted {false};
+std::atomic<uint8_t> shelf_sorted {0};
 
 // A folder's or .xpn's pack as kept while its time is still `when`: true and `out` it. Else false, and the caller
 // reads it and hands it to done(); while it does, another thread asking for the same waits here for that answer.
@@ -257,7 +260,8 @@ void read_waiting() {
             next = std::move(soon.front());
             soon.pop_front();
         }
-        if (next.read == Read::Folder) folder(next.path);
+        if (next.read == Read::Shelf) pack_folders(next.path);
+        else if (next.read == Read::Folder) folder(next.path);
         else if (next.read == Read::Xpn) xpn(next.path);
         else art_for(next.path);
     }
@@ -324,7 +328,34 @@ void put(const std::string& path, const Pack& pack) {
     arts[path] = pack.art;
 }
 
+unsigned pack_folders(const std::string& path) {
+    const auto when = changed(path);
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (auto it = held.find(path); it != held.end() && it->second.when == when) return it->second.packs;
+    }
+    const unsigned packs = count_pack_folders(path);
+    std::lock_guard<std::mutex> guard(lock);
+    if (held.size() > 2000) held.clear();
+    held[path] = {when, packs};
+    return packs;
+}
+
+bool shelf_folder(const std::string& folder, unsigned xpns, unsigned rows, bool* asked) {
+    if (asked) *asked = true;
+    if (expansions_folder(folder)) return true;
+    unsigned packs = xpns;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (auto it = held.find(folder); it != held.end()) packs += it->second.packs;
+        else if (asked) *asked = false;
+    }
+    return shelf_by_count(packs, rows);
+}
+
 void prefer_keygroups(bool keygroups) { keygroups_wanted.store(keygroups, std::memory_order_relaxed); }
 bool keygroups_first() { return keygroups_wanted.load(std::memory_order_relaxed); }
+void set_shelf_sort(uint8_t order) { shelf_sorted.store(uint8_t(order % 3), std::memory_order_relaxed); }
+uint8_t shelf_sort() { return shelf_sorted.load(std::memory_order_relaxed); }
 
 } // namespace rhythmer::packs

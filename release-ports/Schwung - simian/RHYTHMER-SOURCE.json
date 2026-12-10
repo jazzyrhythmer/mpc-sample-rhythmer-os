@@ -1,0 +1,14 @@
+{
+  "id": "simian",
+  "repo": "legsmechanical/schwung-simian",
+  "tag": "v0.1.0",
+  "url": "https://github.com/legsmechanical/schwung-simian/releases/download/v0.1.0/simian-module.tar.gz",
+  "sha256": "6ade90ca05ced6c2267cd3911c0ffc70dfa2be6f38e0472d6ac8450f34d18b5a",
+  "bytes": 172842,
+  "digest_checked": true,
+  "source_commit": "647c2bb8b867e922f5240dec4b40a513cbb61b9e",
+  "dsp_sha256": "3977e092c56013212de839fbd82877d41bf70cd396812dc324f5981540da5f51",
+  "name": "SIMIAN",
+  "parameters": 214,
+  "module_folder": "move-originals/simian/simian"
+}

@@ -1,0 +1,14 @@
+{
+  "id": "chordism",
+  "repo": "charlesvestal/schwung-chordism",
+  "tag": "v0.3.15",
+  "url": "https://github.com/charlesvestal/schwung-chordism/releases/download/v0.3.15/chordism-module.tar.gz",
+  "sha256": "a0182b00e304918879983785887fc7a7898e75a5fa23105321917e6c654bfd3a",
+  "bytes": 119799,
+  "digest_checked": true,
+  "source_commit": "5f8862ed853a0650317a2eed985e56932dd864a4",
+  "dsp_sha256": "0bbc522d14e4f529bc940de9a5105e94361734ea7ea37e9595d97f1d86601fb5",
+  "name": "Chordism",
+  "parameters": 135,
+  "module_folder": "move-originals/chordism/chordism"
+}

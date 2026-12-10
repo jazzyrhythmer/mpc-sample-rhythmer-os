@@ -44,7 +44,7 @@ void import_midi(Context& c, const std::string& path) {
     auto& track = c.track();
     if (!track.used()) { c.notice("MIDI file: pick a track with a sound"); return; }
     Pattern laid;
-    if (!smf_pattern(tracks, track, c.project.bar_ticks(), laid)) { c.notice("MIDI file: no notes for this track"); return; }
+    if (!smf_pattern(tracks, track, c.project.bar_ticks(track.pattern), laid)) { c.notice("MIDI file: no notes for this track"); return; }
     unsigned t = c.ui.track, p = track.pattern % pattern_count;
     std::string what = "MIDI file onto P" + std::to_string(p + 1);
     c.edit_pattern(t, p, what.c_str(), [&] {

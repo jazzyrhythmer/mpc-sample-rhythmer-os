@@ -35,6 +35,7 @@
 #include "rhythmer/shell/new_track.h"
 #include "rhythmer/shell/sample_library.h"
 #include "rhythmer/shell/pad_colour.h"
+#include "rhythmer/shell/pad_tuner.h"
 #include "rhythmer/shell/sound_list.h"
 #include "rhythmer/shell/print_engine.h"
 #include "rhythmer/shell/stage_map.h"
@@ -472,6 +473,22 @@ HeaderItem layers_pill(const Snapshot& s) {
 }
 
 // Shift on LAYERS: B1 LOAD onto the layer in hand, B2 CLEAR it (dim on layer 1 or an empty layer).
+// TUNE's tuner (shell/pad_tuner.h): a kit pad holding a sample, or a keygroup of one sample (issue 127), Rhythmer's
+// own pages (the stock app's have none).
+bool tuner_shown(const Snapshot& s) {
+    return !stock_sample_mode() && s.track().sampled() && !instrument_pad(s) && sampler_pad(s).used();
+}
+// Warp by Pitch: the pad's pitch follows the tempo, Pitch and Fine are not turned, nor is it tuned.
+bool warped_by_pitch(const Snapshot& s) { return sampler_pad(s).warped() && s.track().params[sampler::FollowHow] == 2; }
+// TUNE with Shift held: B1 TUNE <note>, the note the pad plays put in tune; drawn off with no note found.
+ui::SoftKeys tune_keys(const Snapshot& s) {
+    const auto& pad = sampler_pad(s);
+    const auto tuning = pad_tuning(s.project.samples[pad.sample % sample_slots], pad);
+    ui::SoftKeys keys {{tuning.known ? "TUNE " + juce::String(note_letter(unsigned(tuning.pitch_class))) : juce::String("TUNE"), "", ""}, -1, colour_of(s)};
+    if (!tuning.known || warped_by_pitch(s)) keys.tints[0] = colour::dim;
+    return keys;
+}
+
 ui::SoftKeys layers_keys(const Snapshot& s) {
     const auto& pad = sampler_pad(s);
     unsigned n = s.ui.pad_layer % pad_layers;
@@ -546,8 +563,11 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
 
     // Filter and Kit filter: the wave gives a third of its height to the filter's own band below it (frequency, not time).
     const bool band = page.kind == StageKind::Filter || page.kind == StageKind::KitFilter;
+    // Tune: the wave gives its foot to the tuner (shell/pad_tuner.h), the note a hit plays and its cents.
+    const bool tuner = page.kind == StageKind::Tune && tuner_shown(s);
     const float full_h = wh;
     if (band) wh = std::floor(full_h * 0.64f);
+    if (tuner) wh = full_h - 27;
     uint32_t frames = s.sample.frames, end = pad.end ? std::min(pad.end, frames) : frames, start = std::min(pad.start, end);
     float region_from = float(start) / frames, region_to = float(end) / frames;
     float from = 0, to = 1;
@@ -599,7 +619,7 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         double beat_frames = dsp::model_rate * 600.0 / std::max(1u, s.tempo);
         unsigned beats = pad.beats ? pad.beats : unsigned(std::max(1L, std::lround((end - start) / beat_frames)));
         beats = std::min(beats, max_pad_beats);
-        unsigned per_bar = std::max(1u, s.project.bar_ticks() / std::max(1u, s.project.beat_ticks()));
+        unsigned per_bar = std::max(1u, s.project.bar_ticks(s.track().pattern) / std::max(1u, s.project.beat_ticks(s.track().pattern)));
         auto x_of = [&](double frame) { return wx + ww * float((frame / frames - from) / (to - from)); };
         float xs = x_of(start), xe = x_of(end);
         for (unsigned b = 0; b <= beats; ++b) {
@@ -695,7 +715,7 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         if (on) draw_filter_curve(p, wx, by, ww, bh, shape, 2, hz, q, knob_shade(s.ui.track, 1), knob_shade(s.ui.track, 0), false);
         else p.fill(wx, by + bh / 2, ww, 1, colour::dim);
     }
-    if (page.kind == StageKind::Tune) { // a pitch ruler under the wave: two octaves each way, the pad's pitch marked (K1)
+    if (page.kind == StageKind::Tune && !tuner) { // a pitch ruler under the wave: two octaves each way, the pad's pitch marked (K1)
         float ry = wy + wh - 8, cx = wx + ww / 2, per = ww / 50;
         p.fill(wx, ry - 6, ww, 14, colour::bg.withAlpha(0.85f));
         p.fill(wx, ry, ww, 1, colour::line);
@@ -707,6 +727,30 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         juce::Path mark;
         mark.addTriangle(at - 4.5f, ry - 7, at + 4.5f, ry - 7, at, ry);
         p.g.setColour(knob_shade(s.ui.track, 0)); p.g.fillPath(mark);
+    }
+    if (tuner) { // the note a hit plays, a needle over -50 .. +50 cents, and the cents: amber off, green within 3
+        const float ty = wy + wh + 4, th = full_h - wh - 4;
+        p.fill(wx, ty, ww, th, colour::panel, 2);
+        const auto tuning = pad_tuning(s.project.samples[pad.sample % sample_slots], pad);
+        const bool on = tuning.known && !warped_by_pitch(s);
+        const bool in = on && std::abs(tuning.cents) <= 3;
+        const juce::Colour mark = in ? colour::play : colour::amber;
+        const float sx0 = wx + 40, sw = ww - 40 - 56, mid = sx0 + sw / 2, cy = ty + th / 2;
+        const juce::String note = on ? juce::String(note_letter(unsigned(tuning.pitch_class))) : juce::String("-");
+        p.text(note, wx + 8, ty, 30, th, plain(on ? colour::text : colour::dim, type::list, Weight::SemiBold), juce::Justification::centredLeft);
+        if (on) {
+            const float per = sw / 100;
+            p.fill(mid - 5 * per, ty + 3, 10 * per, th - 6, colour::play.withAlpha(0.18f));
+            p.fill(sx0, cy - 0.5f, sw, 1, colour::line);
+            for (int ct = -50; ct <= 50; ct += 10) {
+                const float tick = ct ? 7.0f : th - 6;
+                p.fill(sx0 + (ct + 50) * per - 0.5f, cy - tick / 2, 1, tick, ct ? colour::dim : colour::sec);
+            }
+            p.fill(mid + tuning.cents * per - 1, ty + 2, 2, th - 4, mark, 1);
+        }
+        const juce::String cents = !tuning.known ? juce::String("No note") : !on ? juce::String("Warp")
+                                 : (tuning.cents > 0 ? "+" : tuning.cents < 0 ? juce::String::fromUTF8("\xe2\x88\x92") : "") + juce::String(std::abs(tuning.cents)) + " ct";
+        p.text(cents, wx + ww - 60, ty, 54, th, plain(on ? mark : colour::mid, type::small, Weight::SemiBold), juce::Justification::centredRight);
     }
     modes();
     // The cards carry the values; the row says only what they cannot: on Trim the length kept (and the file's after
@@ -789,7 +833,7 @@ void cc_picture(Paint& p, const Snapshot& s) {
 // one), then the input's level, left over right.
 constexpr float take_x = px + 6, take_w = pw - 12, take_y = top + 22;
 void take_frame(Paint& p, const Snapshot& s, float h) {
-    const unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
+    const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
     p.fill(take_x, take_y, take_w, h, colour::panel, 3);
     const unsigned every = bars <= 8 ? 1 : bars <= 16 ? 2 : 4;
     for (unsigned b = 0; b < bars; ++b) {
@@ -832,10 +876,10 @@ void region_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         float at = take_x + take_w * float(s.position % std::max<uint32_t>(s.pattern.length, 1)) / std::max<uint32_t>(s.pattern.length, 1);
         p.fill(at, take_y - 2, 1, h + 4, colour::text);
     }
-    const unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
+    const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
     juce::String what = juce::String(bars) + (bars == 1 ? " BAR" : " BARS") + juce::String::fromUTF8(" \xc2\xb7 ") + "TAKE " + juce::String(r.take);
     if (page.kind == StageKind::Warp) { // its beats at its BPM, and whether it keeps to the tempo
-        const unsigned beat = std::max(1u, s.project.beat_ticks()), ticks = unsigned(frames_to_ticks(r.frames, r.warp ? r.tempo : s.tempo));
+        const unsigned beat = std::max(1u, s.project.beat_ticks(s.track().pattern)), ticks = unsigned(frames_to_ticks(r.frames, r.warp ? r.tempo : s.tempo));
         const float w = take_span(s, r);
         if (ticks / beat <= 128)
             for (unsigned b = 0; b * beat <= ticks; ++b) {
@@ -892,7 +936,7 @@ void input_picture(Paint& p, const Snapshot& s) {
         if (level > 0) p.fill(px, sy, pw * level, 3, c, 1.5f);
     }
     if (running) {
-        const unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, (length + bar - 1) / bar);
+        const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (length + bar - 1) / bar);
         juce::String where = "BAR " + juce::String(std::min(bars, s.position % length / bar + 1)) + " OF " + juce::String(bars);
         auto style = plain(colour::rec, type::small, Weight::Bold);
         float ww = p.width(where, style);
@@ -976,7 +1020,7 @@ void frozen_picture(Paint& p, const Snapshot& s) {
     const auto& sketch = s.sketches[t][live];
     const bool printed = f.plays(live) && s.print_peaks_known && (!s.playing || ((s.printing_tracks >> t) & 1)); // stopped: what will play
     const float x = 12, w = zone::width - 24, y = top + 16, h = 74;
-    unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, unsigned((sketch.length + bar - 1) / bar));
+    unsigned bar = std::max(1u, s.project.bar_ticks(live)), bars = std::max(1u, unsigned((sketch.length + bar - 1) / bar));
     unsigned every = bars <= 8 ? 1 : bars <= 16 ? 2 : bars <= 32 ? 4 : 8; // bar numbers a label's room apart
     p.fill(x, y, w, h, colour::quiet, 4);
     for (unsigned k = 0; k < bars; ++k) {
@@ -1163,7 +1207,7 @@ void draw(Paint& p, const Snapshot& s) {
         const auto& panel = s.ui.plugin_panel;
         h.left.push_back(pill(panel.layout_revision&&panel.row>=2?juce::String("EDIT ")+juce::String(panel.row-1)+"/"+juce::String(std::max(1,int(panel.rows)-2)):juce::String(panel.load/10)+" %"));
     } else if (t.is_audio() && t.used()) { // freeze plan F3: the pattern in hand and its bars; red armed, filled recording
-        const unsigned bar = std::max(1u, s.project.bar_ticks()), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
+        const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
         juce::String name = "P" + juce::String(t.pattern + 1) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(bars)
                           + (bars == 1 ? " BAR" : " BARS");
         const bool mine = s.ui.audio_rec_track == int(s.ui.track % track_count);
@@ -1200,6 +1244,7 @@ void draw(Paint& p, const Snapshot& s) {
             if (stems && !stock_kit) keys.glyphs[2] = Icon::Layers;
         }
     if (s.ui.shift && page.kind == StageKind::Layers && t.engine == EngineKind::Sampler) keys = layers_keys(s);
+    if (s.ui.shift && page.kind == StageKind::Tune && !stock_kit && tuner_shown(s)) keys = tune_keys(s);
     if (s.ui.shift && !frozen && t.engine == EngineKind::Plugin && stage_plugin_page(page.kind)) keys = plugin_shift_keys(s);
     if (!t.used()) { // what it becomes: B1 BACK to the types, or CANCEL to the nearest track that is not empty
         bool any = s.ui.new_sources;
@@ -1276,6 +1321,10 @@ void soft(Context& c, int key) {
         if (key == 1) c.normalize();        // Shift + B2
         if (key == 2 && stock_kit) { if (c.pad().used()) ask(c, UiState::Ask::Flatten, c.ui.flatten_tail); } // Shift + B3 FLATTEN: the tail asked first, the last one offered
         else if (key == 2) c.open_stems_sheet(); // Shift + B3: the pad's sample into its stems
+        return;
+    }
+    if (c.ui.shift && page.kind == StageKind::Tune && !stock_kit && c.track().engine == EngineKind::Sampler && !zones) {
+        if (key == 0) c.tune_pad(); // Shift + B1 TUNE
         return;
     }
     if (c.ui.shift && page.kind == StageKind::Layers && c.track().engine == EngineKind::Sampler) {
@@ -1412,7 +1461,8 @@ void kit_page(Paint& p, const Snapshot& s, StageKind kind, int row) {
     if (kind == StageKind::Follow) h.left.push_back(follow_pill(s));
     if (kind == StageKind::Layers) h.left.push_back(layers_pill(s));
     h.right.push_back(tag_of(s, s.ui.track));
-    frame(p, s, s.ui.shift && kind == StageKind::Layers ? layers_keys(s) : sampler_keys(s.ui.page, colour_of(s)), h);
+    frame(p, s, s.ui.shift && kind == StageKind::Layers ? layers_keys(s)
+                : s.ui.shift && kind == StageKind::Tune && tuner_shown(s) ? tune_keys(s) : sampler_keys(s.ui.page, colour_of(s)), h);
     StagePage page {"", kind, StagePicture::Wave};
     wave_picture(p, s, page);
     if (row >= 0) page_dots(p, zone::width - zone::pad - 64, bottom - 9, 2, row, colour_of(s), true); // beside the length

@@ -50,7 +50,7 @@ void draw(Paint& p, const Snapshot& s) {
     Header h = header_of(s);
     h.left.push_back(edit_pattern_chip(s));
     auto mp = cursor >= 0 ? motion_param(track, hand, &s.project) : MotionParam {};
-    auto place = [&](uint32_t tick) { return juce::String(roll_position(tick, s.project.bar_ticks(), s.project.beat_ticks(), s.pattern.q())); };
+    auto place = [&](uint32_t tick) { return juce::String(roll_position(tick, s.project.bar_ticks(s.track().pattern), s.project.beat_ticks(s.track().pattern), s.pattern.q())); };
     if (cursor >= 0) { // the point under the cursor in the count's place (two chips at most): where it sits, what it holds
         const auto& m = motion[size_t(cursor)];
         auto v = show(mp.info ? *mp.info : raw_lane, m.value);
@@ -62,9 +62,9 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill(Icon::Motion, juce::String(unsigned(lanes.size())) + (lanes.size() == 1 ? " LANE" : " LANES")));
     }
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"SEQUENCES", "ROLL", "MOTION"}, 2, c};
+    SoftKeys keys {{seq_b1_key(s), "ROLL", "MOTION"}, 2, c};
     if (mod_shown(s.ui)) { keys.dots[2] = 3; keys.dot_at[2] = 0; } // B3's cycle: MOTION, MOD, MACRO (pages/mod_page.cpp)
-    if (s.ui.shift) keys = SoftKeys {{"SEQUENCES", "ROLL", "DRAW"}, drawing ? 2 : -1, c}; // Shift + B3: draw mode, lit while on
+    if (s.ui.shift) keys = SoftKeys {{seq_b1_key(s), "ROLL", "DRAW"}, drawing ? 2 : -1, c}; // Shift + B3: draw mode, lit while on
     frame(p, s, keys, h);
 
     if (lanes.empty()) { // nothing recorded: a glyph and two words, no cards
@@ -85,7 +85,7 @@ void draw(Paint& p, const Snapshot& s) {
     float names = 0;
     for (unsigned n = first; n < last; ++n) names = std::max(names, p.width(juce::String(lane_name(track, lanes[n], &s.project)), name_style));
     const float x0 = zone::pad + std::clamp(names + 12, 72.0f, 150.0f), w = zone::width - zone::pad - x0;
-    const unsigned length = std::max<unsigned>(s.pattern.length, 1), bar = std::max(1u, s.project.bar_ticks()), beat = std::max(1u, s.project.beat_ticks());
+    const unsigned length = std::max<unsigned>(s.pattern.length, 1), bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), beat = std::max(1u, s.project.beat_ticks(s.track().pattern));
     const unsigned beats = length / beat;
     auto x_of = [&](uint32_t tick) { return x0 + w * float(std::min<uint32_t>(tick, length)) / float(length); };
     const uint32_t play_at = s.playing ? uint32_t(s.position % length) : 0;

@@ -89,6 +89,22 @@ def project(pads):
                                    {"key": 128, "value": sequence(90.0, "Drum 001", [])}]}}
 
 
+def clip_matrix_project():
+    """An MPC 3 Clip Matrix project (issue 131): master tempo off at 128 beside its sequence's 72.5; row 1 a looped
+    clip of three bars whose loop is bar 2, row 2 a clip with Loop off."""
+    document = project([instrument()])
+    data = document["data"]
+    data["engineMode"] = "Clip Matrix"
+    def clip(start, end, loop, loop_start, loop_end, events):
+        return {"startPulses": start, "endPulses": end, "loop": loop, "loopStartPulses": loop_start, "loopEndPulses": loop_end,
+                "name": "Clip", "eventList": {"events": events}}
+    data["sharedClipMatrixData"] = [
+        {"name": "LOOPED", "optionalTempo": 0.0, "clips": [{"key": "Drum 001", "value": clip(0, 11520, True, 3840, 7680,
+                                                          [note(0, 38), note(3840, 36), note(7000, 37), note(8000, 38)])}]},
+        {"name": "ONCE", "optionalTempo": 0.0, "clips": [{"key": "Drum 001", "value": clip(0, 1920, False, 0, 3840, [note(0, 37)])}]}]
+    return document
+
+
 def write(folder, name, document):
     path = Path(folder) / (name + ".xpj")
     path.write_bytes(gzip.compress((HEADER + json.dumps(document)).encode()))
@@ -215,6 +231,17 @@ class MpcProject(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("name=Kit tracks=1", result.stdout)
         self.assertIn("pad A01 file=Kick start=10 end=90", result.stdout)
+
+    def test_clip_matrix(self):
+        # Issue 131: a Clip Matrix row plays at the project's sequence tempo while the master tempo is off (not the
+        # masterTempo kept beside it), and a looped clip is its loop (loopStartPulses to loopEndPulses), not start to end.
+        document = clip_matrix_project()
+        with tempfile.TemporaryDirectory() as folder:
+            out = self.run_tool(write(folder, "Matrix", document)).stdout
+        self.assertIn("sequences=2", out)
+        self.assertIn("tempo=725 seq_tempo=1", out)
+        self.assertIn("pattern 0 0 length=3840 notes=2 first=0:36:127", out)  # the loop: bar 2 of three
+        self.assertIn("pattern 0 1 length=1920 notes=1 first=0:37:127", out)  # Loop off: start to end
 
     def test_not_a_project(self):
         with tempfile.TemporaryDirectory() as folder:

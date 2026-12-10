@@ -50,6 +50,7 @@ void Context::jam_tick() {
             if (kept) { dirty = true; publish_jams(); }
         }
         jam_running = false;
+        jam_scene_bar = 0; // stopped: a launch still waiting took over at Stop, the next run starts with it
         if (host.song_playing()) jam_scene = -1; // launched while the song plays: no jam's
         ui.jam_logging = false;
         ui.jam_bars = 0;
@@ -57,8 +58,9 @@ void Context::jam_tick() {
     }
     const uint32_t bar = host.ticks() / std::max(project.bar_ticks(), 1u);
     auto begin_bar = [&] {
-        jam_now.scene = int16_t(jam_scene);
-        jam_scene = -1;
+        const bool taken = jam_scene >= 0 && bar >= jam_scene_bar; // the sequence launched took over (Launch: maybe bars on)
+        jam_now.scene = int16_t(taken ? jam_scene : -1);
+        if (taken) jam_scene = -1;
         read_mix(project, tempo_now(), jam_now);
     };
     if (!jam_running) { // PLAY outside Song: a new run
