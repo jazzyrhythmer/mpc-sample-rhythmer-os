@@ -6,9 +6,9 @@
 #include <algorithm>
 #include <cmath>
 inline int performance_kind(const juce::String& name) {
-    static const char* names[]{"Sophie","Aphex","Elixir","FM-106","FMini-1","CS-1","OberVave","K-WASUB","Hera","Braids","Plaits","Hortator","MONO2K","Prophet","S1Vave","Dexed","Guru-600","Acid Engine","Rhythmer Kit","Break Engine","Frodhes","Tenebrae","Amino","Fizzik"};
+    static const char* names[]{"Sophie","Aphex","Elixir","FM-106","FMini-1","CS-1","OberVave","K-WASUB","Hera","Braids","Plaits","Hortator","MONO2K","Prophet","S1Vave","Dexed","Guru-600","Acid Engine","Rhythmer Kit","Break Engine","Frodhes","Tenebrae","Amino","Fizzik","Chordism","HUSH ONE"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);++i)if(name==names[i])return int(i);
-    return 25;
+    return 26;
 }
 template<class Signal>
 inline void performance_art(ui::Paint& p,const Signal& s,const juce::String& name,const juce::String& preset,float x,float y,float w,float h,int selected=-1,float opacity=1.0f,bool fit=false) {
@@ -284,6 +284,23 @@ inline void performance_art(ui::Paint& p,const Signal& s,const juce::String& nam
         lathe({-.62f,0,0},.41f,.95f+a*.15f,16,8,1);
         lathe({.62f,0,0},.41f,1.2f+a*.12f*std::sin(phrase),16,8,1);
         for(int n=0;n<10;++n){float xx=(n/9.f-.5f)*1.2f;box({xx,.13f*a*std::sin(phrase*2+n*.7f),0},{.06f,.025f,.035f},.8f);}
+        break;
+    case 24: // Chordism: stacked chord voices move apart as the note opens.
+        for(int voice=0;voice<4;++voice)for(int n=0;n<12;++n){
+            float x0=(n/12.f-.5f)*2.6f,x1=((n+1)/12.f-.5f)*2.6f;
+            auto ribbon=[&](float x,float side){
+                float y=(voice-1.5f)*(.27f+a*.12f)+a*.19f*std::sin(x*3+voice*.9f+phrase);
+                return V{x,y,side*.42f+(voice-1.5f)*.07f};
+            };
+            add(ribbon(x0,-1),ribbon(x1,-1),ribbon(x1,1),ribbon(x0,1),.32f+voice*.15f);
+        }
+        break;
+    case 25: // HUSH ONE: a pulse opens and narrows with the monophonic envelope.
+        for(int n=0;n<14;++n){
+            float x=(n/13.f-.5f)*2.55f;
+            float pulse=std::sin(n*.92f+phrase)*(.19f+a*.21f);
+            box({x,pulse,0},{.071f,.29f+a*.14f,.24f+.09f*std::cos(phrase+n*.4f)},.43f+n*.030f);
+        }
         break;
     default:lathe({0,0,0},.9f,1.5f,24,8,1);
         break;

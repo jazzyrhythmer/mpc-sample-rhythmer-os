@@ -1113,7 +1113,7 @@ void plugin_sound_picture(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     const auto& panel = s.ui.plugin_panel;
     if (!plugin_ready(s)) { draw_plugin_view(p, s, t.plugin, top); return; }
-    const bool artwork = panel.layout_revision && performance_kind(plugin_name(s,t.plugin)) < 22;
+    const bool artwork = panel.layout_revision && performance_kind(plugin_name(s,t.plugin)) >= 0;
     if (artwork) performance_art(p, s, plugin_name(s, t.plugin), juce::String::fromUTF8(panel.preset),
                                 px + 4, top + 43, pw - 8, bottom - top - 65, int(t.last_pad), 1.0f, true);
     auto poster_at = [&](const juce::String& name, juce::Colour colour) {
