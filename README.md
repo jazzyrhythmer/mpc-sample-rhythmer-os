@@ -9,13 +9,17 @@ Turn your MPC Sample into an exploratory groovebox: diverse synth engines, hands
 
 ## RHYTHMER OS 0.5.0
 
+[![Watch the 0.5.0 update on MPC Sample](assets/preview/update-050.jpg)](https://jazzyrhythmer.github.io/mpc-sample/#update-050)
+
+[Watch the update](https://jazzyrhythmer.github.io/mpc-sample/#update-050) · Change one pad with **KIT LANE**, capture a break with **KEEP PERF**, blend two **MIX SNAPSHOTS** and build seven sections with **ARRANGE SONG**.
+
 **26 engine entries · 70 complete kits · MPC Sample 1.4 support.**
 
 [Download & installation](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Current manual](https://jazzyrhythmer.github.io/mpc-sample/manual/) · [Release notes and downloads](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/tag/v0.5.0)
 
 ## Your first groove with RHYTHMER OS.
 
-**Follow the video on your MPC Sample.** Record five parts, try one hat variation, keep a break performance and arrange four tracks into a song.
+**Follow 15 steps on your MPC Sample.** Pause automatically after each step or jump straight to a section. Record five parts, try one hat variation, keep a break performance and arrange four tracks into a song.
 
 [![Watch Your first groove with RHYTHMER OS — click to play the film](assets/preview/your-first-groove-v4.jpg)](https://jazzyrhythmer.github.io/mpc-sample/#first-groove)
 
@@ -332,6 +336,10 @@ GEN can assign a kit and three complementary melodic roles to a chosen four-trac
 
 
 ## Install RHYTHMER OS
+
+Back up your card first. [Download the 0.5.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip) · [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip.sha256)
+
+Open `Documentation/quickstart.html` on your computer after extracting the ZIP to watch both videos offline.
 
 Use the **complete SD ZIP** from the [installation page](https://jazzyrhythmer.github.io/mpc-sample/installer/). It includes the app, plug-ins, kits, preset catalogue and current guides. Check the matching SHA-256 before copying the contents to the card root.
 
