@@ -105,7 +105,8 @@ Press **SHIFT + pad 16**, release SHIFT, then **B1 SAVE AS**. Choose a folder, *
 
 ### Change one rhythm with KIT LANE
 
-1. Select **Rhythmer Kit**. Press **SEQ**, use B1 to find **CLIPS**, select the clip and press **SHIFT + B3**. Turn to **KIT LANE** and push. A native Drum track does not offer this item.
+1. Select T2 (Rhythmer Kit) with PAD BANK + pad 2. **SEQ → B1 CLIPS → SHIFT + B3 → KIT LANE**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SAMPLE → hold encoder → HERE → KIT LANE**. KIT LANE is unavailable on native Drum tracks.
 2. Tap the pad to edit. Check the pad number. Hold **SHIFT** and tap a pad to lock or unlock it against lane generation. A lock does not mute the pad.
 3. Turn to **ROLE** and push through Kick, Snare, Hat, Perc, Tom and Clap. Choose the rhythm explicitly. This leaves the loaded sound alone. Set **K1 DENSITY** for hits, **K2 GHOST** for quieter notes and **K3 END FILL** for the final four steps. Change **VARIATION** to try a different placement.
 4. The strip shows the first 16 steps. **X** is a strong hit, **o** a regular hit, **+** a ghost and **.** a rest. Start playback of this clip and wait for the count-in. **B2 PREVIEW** temporarily plays the new lane. **B2 REVERT** restores the original. Adjusting a setting ends preview, so preview again.
@@ -115,12 +116,14 @@ Try pad 4, HAT, density 50, ghost 20, end fill 25 and variation 1. Listen with B
 
 ## 10. Keep the last bar · 01:43
 
-On T6 choose **CLIPS → SHIFT + B3 → BREAK GEN → BRK PERF**. Play a fresh roll near the end, then stop.
+Keep the original break on T6 A1. The next step saves your performance in a separate clip.
 
 ### Save a live break with KEEP PERF
 
-1. Play the Break clip in normal clip playback, outside Song. Wait through the count-in. In **BRK PERF**, play a roll or switch between loaded A and B sources. Leave recording off for this exercise.
-2. Press **STOP** just after the phrase. Return with **B1 BACK** to **BREAK GEN** and choose **KEEP PERF** before restarting. If you left the menu, reopen **CLIPS → SHIFT + B3 → BREAK GEN** on the same track.
+1. Select T6 (Break). **SEQ → B1 CLIPS → SHIFT + B3 → BREAK GEN → BRK PERF**. Turn and push the encoder to open each item. Play the clip outside Song with recording off. Wait through the count-in, then play a roll or switch between loaded A and B sources.
+2. In BRK PERF, press **STOP → B1 GEN → KEEP PERF** just after the phrase. Choose KEEP PERF before you restart playback.
+   If you closed the menu, stay on the same track. **SEQ → B1 CLIPS → SHIFT + B3 → BREAK GEN → KEEP PERF**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SAMPLE → hold encoder → HERE → KEEP PERF**.
 3. Push to switch between the last **1 BAR** and **2 BARS**. Check the destination bank and pad. Press **B3 KEEP**. The source clip stays selected. On CLIPS select the displayed destination to hear the copy, then save the project.
 4. If no performance was captured, play a command inside the last bar and stop again. If the destination changed, check it before confirming. If there is no free clip, save your work and make room first.
 
@@ -132,7 +135,9 @@ Store the full mix first. Lower T6 in MIXER, come back to MIX SNAPSHOTS and reca
 
 ### Recall a mix with MIX SNAPSHOTS
 
-1. Finish recording. Open **CLIPS → SHIFT + B3 → MIX SNAPSHOTS**. **SHIFT + pad 1** stores the current mix in slot 1. The slot strip shows X for a saved mix and a dot for an empty slot.
+1. Finish recording. **SEQ → B1 CLIPS → SHIFT + B3 → MIX SNAPSHOTS**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **PAD FX + KNOB FX together → hold encoder → HERE → MIX SNAPSHOTS**.
+   **SHIFT + pad 1** stores the current mix in slot 1. The slot strip shows X for a saved mix and a dot for an empty slot.
 2. Leave with **B3 DONE**. Change one channel level in MIXER. Return and store slot 2. To replace a filled slot, repeat **SHIFT + the same pad** within four seconds. To clear a slot repeat **ERASE + that pad** within four seconds.
 3. Press PLAY. Set **K1 TIME** to NOW, one beat, one bar, two bars or four bars. **K2 CURVE** shapes the transition. Use LINEAR for a steady fade. **K3 AMOUNT** sets how far the mix travels toward the saved values. Tap pad 1 without SHIFT. With transport stopped the change is immediate.
 4. At **100%**, track mutes, Rhythmer Kit pad mutes and matching internal effect bypass states switch at the end. Use a smaller amount to keep those switches as they are. Save a return slot before experimenting. Recall changes the live mix directly.
@@ -145,9 +150,11 @@ Leave T6 out of the arrangement. Use pad 2 to start with the kit. The film plays
 
 ### Turn four clips into a song
 
-**GENERATE SONG** can create sounds and notes. **ARRANGE SONG** uses four existing, consecutive tracks. For a new arrangement, stop playback and recording, select a non-empty MIDI clip on each track and unfreeze the tracks if needed. Audio clips cannot be used here.
+**GEN 4 TRACKS** can create sounds and notes. **ARRANGE SONG** uses four existing, consecutive tracks. For a new arrangement, stop playback and recording, select a non-empty MIDI clip on each track and unfreeze the tracks if needed. Audio clips cannot be used here.
 
-1. Open **CLIPS → SHIFT + B3 → ARRANGE SONG**. Tap pad 1–13 to set the first track. Pad 2 selects tracks 2–5. The four pads light together if pad lights are on. B2 steps through the standard four-track groups.
+1. Stop playback and recording. **SEQ → B1 CLIPS → SHIFT + B3 → ARRANGE SONG**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SONG → hold encoder → HERE → ARRANGE**.
+   Tap pad 1–13 to set the first track. Pad 2 selects tracks 2–5. The four pads light together if pad lights are on. B2 steps through the standard four-track groups.
 2. Turn through the section list to inspect the actual track numbers. The table below uses the First Groove example. Choose **B1 BACK** to leave the song untouched.
 3. Press **B3 APPEND** once. The project needs room for seven unused scenes, markers and song clips. This adds 40 bars after the existing song. Doing it again adds another arrangement. Check SONG before saving. Use **SHIFT + −** immediately to undo the whole append.
 

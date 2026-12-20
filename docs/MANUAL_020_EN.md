@@ -246,7 +246,8 @@ Pad mute blocks new notes from the pads, sequencer and incoming MIDI; existing r
 
 ![B2 reads REVERT while the temporary lane plays](../runtime/docs/images/rhythmer/103-preview-000.png)
 
-1. Select **Rhythmer Kit**. Press **SEQ**, use B1 to find **CLIPS**, select the clip and press **SHIFT + B3**. Turn to **KIT LANE** and push. From Stage, hold the encoder and select **HERE → KIT LANE**. A native Drum track does not offer this item.
+1. Select a Rhythmer Kit track. **SEQ → B1 CLIPS → SHIFT + B3 → KIT LANE**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SAMPLE → hold encoder → HERE → KIT LANE**. KIT LANE is unavailable on native Drum tracks.
 2. Tap the pad to edit. Check the bank, pad number and voice. A2 and B2 lock independently. Hold **SHIFT** and tap a pad to lock or unlock it against lane generation. A lock does not mute the pad.
 3. Turn to **ROLE** and push through Kick, Snare, Hat, Perc, Tom and Clap. Check the suggested role and change it as needed. This leaves the loaded sound alone. Set **K1 DENSITY** for hits, **K2 GHOST** for quieter notes and **K3 END FILL** for the final four steps. Change **VARIATION** for a new seed. If the main hits stay in place, raise **SYNCOPATION** to move some accents to neighbouring steps.
 4. The strip shows the first 16 steps. Turn K3 to see the final 16. Taller bars indicate louder hits. Short grey marks indicate rests. Start playback of this clip and wait for the count-in. **B2 PREVIEW** temporarily plays the new lane. **B2 REVERT** restores the original. Listen as you turn the knobs. The latest setting takes effect on the next sixteenth. Wait for that step before applying. Changing pads or leaving the sheet cancels preview.
@@ -414,7 +415,9 @@ Acid Engine, Break and Rhythmer Kit use their dedicated generators. Chord genera
 
 **GEN 4 TRACKS** can create sounds and notes. **ARRANGE SONG** uses four existing, consecutive tracks. For a new arrangement, stop playback and recording, select a non-empty MIDI clip on each track and unfreeze the tracks if needed. Audio clips cannot be used here.
 
-1. Open **CLIPS → SHIFT + B3 → ARRANGE SONG**. From SONG you can also hold the encoder and choose **HERE → ARRANGE**. From SONG you can also hold the encoder and choose **HERE → ARRANGE**. Tap pad 1–13 to set the first track. Pad 2 selects tracks 2–5. The four pads light together if pad lights are on. B2 steps through the standard four-track groups.
+1. Stop playback and recording. **SEQ → B1 CLIPS → SHIFT + B3 → ARRANGE SONG**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SONG → hold encoder → HERE → ARRANGE**.
+   Tap pad 1–13 to set the first track. Pad 2 selects tracks 2–5. The four pads light together if pad lights are on. B2 steps through the standard four-track groups.
 2. Choose 16, 40 or 64 bars under **LENGTH**. Choose **CLASSIC**, **JUNGLE** or **TECHNO** under **PARTS** to change which tracks play in each section. Check the section cards. For a separate Break track, choose **BREAK TRACK**, select the saved **BREAK CLIP** and push on a section to toggle **+B**. Drop and Variation start enabled. Leave BREAK TRACK off to follow the original example. The table below uses the First Groove example. Choose **B1 BACK** to leave the song untouched.
 3. Press **B3 APPEND** once. The project needs room for seven unused scenes, markers and song clips. Check the start and end bars in the header. The default adds 40 bars after the existing song. To repeat the same arrangement, confirm APPEND within four seconds of the prompt. Check SONG before saving. Use **SHIFT + −** immediately to undo the whole append.
 
@@ -496,8 +499,10 @@ Load A and Load B are different actions. On source B changes, the bar structure 
 
 ![Saved to A2 in this example. Your free clip may differ.](../runtime/docs/images/rhythmer/103-kept-000.png)
 
-1. Play the Break clip in normal clip playback, outside Song. Wait through the count-in. In **BRK PERF**, play a roll or switch between loaded A and B sources. Leave recording off for this exercise.
-2. Press **STOP** just after the phrase. Press **B1 GEN** to return to **BREAK GEN** and choose **KEEP PERF** before restarting. If you left the menu, reopen **CLIPS → SHIFT + B3 → BREAK GEN** on the same track. From Stage on that track, hold the encoder and choose **HERE → KEEP PERF**. From Stage on that track, hold the encoder and choose **HERE → KEEP PERF**.
+1. Select the Break track. **SEQ → B1 CLIPS → SHIFT + B3 → BREAK GEN → BRK PERF**. Turn and push the encoder to open each item. Play the clip outside Song with recording off. Wait through the count-in, then play a roll or switch between loaded A and B sources.
+2. In BRK PERF, press **STOP → B1 GEN → KEEP PERF** just after the phrase. Choose KEEP PERF before you restart playback.
+   If you closed the menu, stay on the same track. **SEQ → B1 CLIPS → SHIFT + B3 → BREAK GEN → KEEP PERF**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **SAMPLE → hold encoder → HERE → KEEP PERF**.
 3. Choose **LENGTH** and push to cycle through 1, 2, 4 or 8 bars. Leave **END** at **LAST BAR LINE** to drop the unfinished tail. If you stop just after bar 4, a two-bar copy uses bars 3 and 4. For an exact cut at the stop point choose **AT STOP**. Both end modes need at least the selected length. With playback stopped and recording disarmed, press **B2 PREVIEW** to play the copy and **B2 REVERT** to stop preview. Check the destination bank and pad. Press **B3 KEEP**. The source clip stays selected. The copy includes Motion for the chosen range. At a shared A/B switch point, the live switch wins. If the clip has its own tempo or meter with per-pattern timing enabled, KEEP needs a free column across tracks to copy that timing. On CLIPS select the displayed destination to hear the copy, then save the project.
 4. If there are too few full bars, shorten LENGTH or play longer. Play an effect inside the selected range. A roll played entirely after the last bar line is trimmed away. If the destination changed, check it before confirming. If there is no free clip, save your work and make room first.
 
@@ -553,7 +558,9 @@ MIXER uses the **fader** for level. In FULL SENDS, K1–K3 are A/B/C; the second
 
 ![One bar at full amount with a linear curve](../runtime/docs/images/rhythmer/103-timed-000.png)
 
-1. Finish recording. Open **CLIPS → SHIFT + B3 → MIX SNAPSHOTS**. **SHIFT + pad 1** stores the current mix in slot 1. Bright marks show saved slots in groups of four.
+1. Finish recording. **SEQ → B1 CLIPS → SHIFT + B3 → MIX SNAPSHOTS**. Turn the encoder to select each menu item and push to open it.
+   Shortcut — **PAD FX + KNOB FX together → hold encoder → HERE → MIX SNAPSHOTS**.
+   **SHIFT + pad 1** stores the current mix in slot 1. Bright marks show saved slots in groups of four.
 2. Leave with **B3 DONE**. Change one channel level in MIXER. Return and store slot 2. To replace a filled slot, repeat **SHIFT + the same pad** within four seconds. To clear a slot repeat **ERASE + that pad** within four seconds.
 3. Press PLAY. Set **K1 TIME** to NOW, one beat, one bar, two bars or four bars. **K2 CURVE** shapes the transition. Use LINEAR for a steady fade. **K3 AMOUNT** sets how far the mix travels toward the saved values. With SCOPE set to MUTES, the amount stays at 100% and K3 is inactive. Tap pad 1 without SHIFT. With transport stopped the change is immediate.
 4. At **100%**, track mutes, Rhythmer Kit pad mutes and matching internal effect bypass states switch at the end. For ALL, use a smaller amount to keep those switches as they are. Clearing or replacing the destination slot during a timed transition stops the fade at the current mix. Save a return slot before experimenting. Recall changes the live mix directly.
