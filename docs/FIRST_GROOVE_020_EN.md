@@ -199,7 +199,7 @@ During timed transitions, STOP holds the current mix. Newly saved kit mutes cove
 
 ## 12. Arrange the original four instruments · 02:10
 
-Read SONG from left to right. Each row is one track. **A1** identifies the first clip on that row. A blank block is silent. The sections change which tracks play. Leave T6 and its new A2 performance out of this arrangement. Use pad 2 to start with the kit. The film plays the seven sections in real time, starting at 02:17.
+Read SONG from left to right. Each row is one track. **A1** identifies the first clip on that row. A blank block is silent. The sections change which tracks play. Leave T6 and its new A2 performance out of this arrangement. Use pad 2 to start with the kit. At 02:17, listen to a simple 40-bar example. Notice when each part comes in or drops out. Use these seven sections as a starting point for your own arrangement.
 
 ### Turn four clips into a song
 
@@ -228,6 +228,8 @@ Read SONG from left to right. Each row is one track. **A1** identifies the first
 | Breakdown | 4 | 4, 5 |
 | Variation | 8 | 2, 4, 5 |
 | Outro | 4 | 2 |
+
+**Refine the arrangement.** The 40 bars show one way to combine four clips. Once the structure feels right, try a short drum fill at the end of the Build or leave one beat of silence before the Drop. In the Breakdown, slowly open the pad filter. Vary the hi-hats in the second half of the Variation, then shape the ending. These are edits to try after the example.
 
 ## 13. Reopen the performance copy
 

@@ -433,6 +433,8 @@ Acid Engine, Break and Rhythmer Kit use their dedicated generators. Chord genera
 | Variation | 8 | 2, 4, 5 |
 | Outro | 4 | 2 |
 
+**Refine the arrangement.** The 40 bars show one way to combine four clips. Once the structure feels right, try a short drum fill at the end of the Build or leave one beat of silence before the Drop. In the Breakdown, slowly open the pad filter. Vary the hi-hats in the second half of the Variation, then shape the ending. These are edits to try after the example.
+
 ## 11. Use Acid GEN
 
 ![Acid GEN: Density, Accent and Slide](../runtime/docs/images/rhythmer/103-acidgen-000.png)
