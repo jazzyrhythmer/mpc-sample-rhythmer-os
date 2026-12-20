@@ -30,7 +30,7 @@ struct ProjectSavingChecks {
         unsigned checks=0;
         auto check=[&](bool ok,const char* text){++checks;if(!ok)std::cerr<<"PROJECT SAVE FAIL "<<checks<<": "<<text<<'\n';return ok;};
 #define SAVE_CHECK(x,text) do{if(!check((x),text))return 1;}while(false)
-        auto pump=[&]{for(unsigned i=0;i<5;++i){c.project_save_tick();service(store);}};
+        auto pump=[&]{for(unsigned i=0;i<5;++i){c.project_save_tick();service(store);c.save_ends();}};
         auto recovery_count=[&]{unsigned n=0;std::error_code e;for(const auto& x:fs::directory_iterator(card/"Rhythmer/Autosave",e))n+=x.path().extension()==".mldp";return n;};
         auto load=[&](const std::string& path){auto p=std::make_unique<Project>();auto b=std::make_unique<PatternBank>();
             const auto error=load_project(read(path),*p,*b);if(!error.empty())throw std::runtime_error(error);return p;};
@@ -71,7 +71,7 @@ struct ProjectSavingChecks {
         c.project.tempo=1450;c.dirty=true;c.autosave();pump();
         SAVE_CHECK(read(manual)==original&&load(recovery)->tempo==1450,"autosave preserves manual file byte for byte");
         SAVE_CHECK(recovery_count()==1,"manual naming did not create a second recovery");
-        c.save_project();SAVE_CHECK(c.dirty&&c.project_path==manual,"queued SAVE is not prematurely reported as saved");pump();
+        c.save_project();SAVE_CHECK(c.file_save_out()&&read(manual)==original&&c.project_path==manual,"queued SAVE is not prematurely reported as saved");pump();
         SAVE_CHECK(!c.dirty&&load(manual)->tempo==1450,"normal SAVE updates the existing selected file");
         // Save As makes a new project, but does not overwrite the original or inherit its recovery ID.
         c.ui.page=PageId::Project;c.ui.project_list=false;c.ui.shift=true;tap(SurfaceButton::TopLeft);c.ui.shift=false;
@@ -186,7 +186,7 @@ struct ProjectSavingChecks {
         SAVE_CHECK(read(latest)==before_failed_exit,"failed exit checkpoint leaves the previous recovery intact");
         // A cached Rename/Move notification must not redirect a later SAVE AS back to the old destination.
         c.project=*load(manual);c.project_path=manual;c.dirty=false;
-        store.rename(manual,"Renamed Session");service(store);c.project_save_tick();
+        store.rename(manual,"Renamed Session");service(store);shell->lights(lamps,200150);
         const auto renamed_current=(card/"Music/Set A/Renamed Session.mldp").string();
         SAVE_CHECK(c.project_path==renamed_current,"current project follows its successful rename acknowledgement");
         c.open_project_save(true);c.project_folder=":card/Music/Set A";c.project_save_choose_folder();c.project_save_named("Session");pump();
@@ -207,8 +207,16 @@ struct ProjectSavingChecks {
         store.known.recovery_offer=latest;c.recovery_offer_shown=false;c.dirty=true;
         SAVE_CHECK(!c.autosave()&&read(latest)==before_pending_offer,"unresolved startup recovery is protected from autosave until the user chooses");
         store.known.recovery_offer=old_offer;c.recovery_offer_shown=old_shown;
-        c.ui.ask=UiState::Ask::None;c.ui.page=PageId::Project;c.ui.project_list=true;c.project_folder=":recovery";store.list(c.project_folder);service(store);c.ui.project_cursor=1;
+        c.ui.ask=UiState::Ask::None;c.ui.page=PageId::Project;c.ui.project_list=false;c.ui.project_save_picker=false;c.ui.sheet_open=false;
+        c.ui.shift=true;project_page.soft(c,2);c.ui.shift=false;service(store);
+        SAVE_CHECK(c.ui.project_list&&c.project_folder==":recovery"&&!store.known.entries.empty(),"SHIFT+B3 opens recovery entries after LATER");
+        c.ui.project_cursor=1;
         if(capture)capture(*shell,"07-recovery");
+        project_page.soft(c,0);service(store);
+        SAVE_CHECK(!c.ui.project_list&&c.project_folder!=":recovery","Recovery BACK returns to tiles");
+        c.ui.shift=true;project_page.soft(c,2);c.ui.shift=false;service(store);
+        c.ui.project_cursor=1;c.dirty=true;project_page.soft(c,2);
+        SAVE_CHECK(c.ui.ask!=UiState::Ask::None,"Recovery LOAD protects pending work");
         ask(c,UiState::Ask::RecoverProject,0);if(capture)capture(*shell,"08-recover");
         std::cout<<"PROJECT_SAVING_OK checks="<<checks<<" recovery_files="<<recovery_count()<<'\n';
         return 0;

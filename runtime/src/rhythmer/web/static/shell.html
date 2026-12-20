@@ -7,15 +7,16 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#17141F">
 <title>{{title}}</title>
-<link rel="stylesheet" href="/app.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='black'/%3E%3Cpath d='M3 13V3H9L13 7L9 9L13 13M3 9H9' fill='none' stroke='white' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">{{head}}
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2317141F'/%3E%3Crect x='3' y='3' width='4.5' height='4.5' rx='1' fill='%23FF7A5C'/%3E%3Crect x='8.5' y='3' width='4.5' height='4.5' rx='1' fill='%23FFC145'/%3E%3Crect x='3' y='8.5' width='4.5' height='4.5' rx='1' fill='%2346D9B0'/%3E%3Crect x='8.5' y='8.5' width='4.5' height='4.5' rx='1' fill='%239D8CFF'/%3E%3C/svg%3E">
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="/"><span style="font-weight:600;letter-spacing:.12em;color:#fff">RHYTHMER OS</span></a>
+  <a class="brand" href="/"><img src="/logo.png" width="149" height="34" alt="Rhythmer"></a>
   <nav class="tabs" aria-label="Pages">
     <a href="/"{{device}}>Device</a>
     <a href="/files"{{files}}>Files</a>
+    <a href="/modules"{{modules}}>Get more</a>
     <a href="/docs/quickstart"{{quickstart}}>Quickstart</a>
     <a href="/docs/manual"{{manual}}>Manual</a>
   </nav>
@@ -26,7 +27,6 @@
 <main>
 {{main}}
 </main>
-<footer style="padding:24px;color:#aaa">by jazzy rhythmer · Based on Melodee by Kerem Kiliç (Ellic Studio)</footer>
 <script src="/app.js" defer></script>
 </body>
 </html>

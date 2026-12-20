@@ -57,14 +57,14 @@ int fader_lane(const Track& track, const Binding& b) {
     }
 }
 
-// Erase + fader (as on the MPC): the lane of what it drives, once B3 says so.
+// Erase + fader (as on the MPC): the lane of what it drives (the stock profile asks first, shell/ask.h).
 void erase_lane(Context& c, const FaderJob& job) {
     const auto& track = c.track();
     int lane = fader_lane(track, job.binding);
-    if (lane < 0) { c.notice("No motion lane for the fader here"); return; }
+    if (lane < 0) { c.notice(ui::Icon::Ban, "No motion lane"); return; } // for the fader here
     if (c.pattern().has_lane(lane_param(lane), lane_pad(lane) % sampler_pads))
         ask(c, UiState::Ask::EraseLane, lane);
-    else c.notice("No motion on " + lane_name(track, lane, &c.project));
+    else c.notice(ui::Icon::Ban, "No motion \xc2\xb7 " + notice_name(lane_name(track, lane, &c.project)));
 }
 // The stock app's fader (shell/stock_fader.h): a new card, another pad, or the value moved by something else since the
 // fader last set it ends the takeover (its last place kept); then the stock app's SoftTakeover.
@@ -94,6 +94,12 @@ void fader_move(Context& c, int value, bool syncing) {
     auto& ui = c.ui;
     int before = ui.fader.position;
     ui.fader.position = int16_t(value);
+    if(ui.page==PageId::Patterns && ui.sheet_open && ui.gen8_mode==Snaps && ui.perf.duration==5){
+        ui.fader.engaged=false;ui.fader.scaled=-1;
+        if(ui.erase)ui.erase_used=true;
+        if(!syncing&&!ui.erase&&!ui.shift&&!ui.menu&&!ui.history&&!ui.exit_open&&ui.ask==UiState::Ask::None)c.perf_fader(value);
+        return;
+    }
     auto job = fader_job(c.project, ui);
     bool live = !c.show_drawn(job.binding); // its value as the page shows it, for takeover; drawing on Motion: a bend point set, the track's bend left alone
     before = fader_reach(job, before); // a bend's wide middle: where the fader reaches, not where it sits
@@ -115,12 +121,14 @@ void fader_move(Context& c, int value, bool syncing) {
     if (ui.erase) { erase_lane(c, job); return; }
     int to = 0;
     if (takeover_move(takeover_of(c, job), ui.fader, before, reach, job.binding, to)) {
+        if(ui.page==PageId::Mixer&&c.morph.to.mask){c.morph.to.mask=0;ui.perf.remaining=0;}
         c.apply(job.binding, to);
         if (job.bend && live) c.fader_bent = uint16_t(c.fader_bent | 1u << (ui.track % track_count));
     }
 }
 
 void fader_check(Context& c) {
+    if(c.ui.page==PageId::Patterns&&c.ui.sheet_open&&c.ui.gen8_mode==Snaps&&c.ui.perf.duration==5)return;
     if (stock_fader()) return; // the stock app's: its takeover is checked as the fader moves (stock_move())
     auto job = fader_job(c.project, c.ui);
     c.show_drawn(job.binding);
@@ -149,14 +157,15 @@ void set_fader_target(Context& c, unsigned target) {
     auto& t = c.track();
     if (!t.used() || target >= fader_targets) return;
     if (!fader_takes(t.engine, FaderTarget(target))) {
-        c.notice(std::string(fader_target_name(FaderTarget(target))) + (FaderTarget(target) == FaderTarget::PitchBend ? ": plug-in and MIDI tracks" : ": kit tracks"));
+        c.notice(ui::Icon::Ban, FaderTarget(target) == FaderTarget::PitchBend ? "Plug-in or MIDI" : "Kit tracks only");
         return;
     }
     assign_fader_target(t, FaderTarget(target)); // pinned: a knob on another page leaves it (issue 57)
-    c.notice("Fader: " + std::string(fader_target_name(FaderTarget(target))) + ", pinned");
+    c.notice(ui::Icon::Fader, notice_name(fader_target_name(FaderTarget(target))) + " pinned");
 }
 
 void learn_fader(Context& c, const Binding& card, unsigned pot) {
+    if(c.ui.page==PageId::Patterns&&c.ui.sheet_open&&c.ui.gen8_mode==Snaps&&c.ui.perf.duration==5)return;
     if (stock_fader()) return; // the stock app's fader keeps its one target
     auto& t = c.track();
     if (!t.used() || c.ui.settings.fader_lock) return; // Fader lock: a pot turned leaves the fader where it is
@@ -171,7 +180,7 @@ void learn_fader(Context& c, const Binding& card, unsigned pot) {
 void step_fader_target(Context& c, int delta) { // over the targets the track can take, in fader_order, from the one it has
     auto& t = c.track();
     if (!t.used() || delta == 0) return;
-    if (c.ui.settings.fader_lock) { c.notice("Fader lock on"); return; }
+    if (c.ui.settings.fader_lock) { c.notice(ui::Icon::Lock, "Fader lock on"); return; }
     int at = int(fader_place(fader_target(t))), step = delta > 0 ? 1 : -1;
     for (int left = std::abs(delta); left > 0; --left)
         for (int n = at + step; n >= 0 && n < int(fader_targets); n += step)
@@ -181,14 +190,14 @@ void step_fader_target(Context& c, int delta) { // over the targets the track ca
 
 void toggle_fader_lock(Context& c) {
     c.change_setting(Settings::FaderLock, 1); // kept on the card with Rhythmer's settings
-    c.notice(c.ui.settings.fader_lock ? "Fader lock on" : "Fader lock off");
+    c.notice(ui::Icon::Lock, c.ui.settings.fader_lock ? "Fader lock on" : "Fader lock off");
 }
 
 void toggle_fader_pin(Context& c) {
     auto& t = c.track();
     if (!t.used()) return;
     t.fader_pin = !t.fader_pin;
-    c.notice(t.fader_pin ? "Fader pinned" : "Fader follows the pots");
+    c.notice(ui::Icon::Fader, t.fader_pin ? "Fader pinned" : "Fader follows pots");
 }
 
 void stock_fader_pick(Context& c, unsigned target) {
@@ -207,7 +216,7 @@ void toggle_fader(Context& c) {
     auto& t = c.track();
     if (!t.used()) return;
     t.fader_on = !t.fader_on;
-    c.notice(t.fader_on ? "Fader on" : "Fader off");
+    c.notice(ui::Icon::Fader, t.fader_on ? "Fader on" : "Fader off");
 }
 
 } // namespace rhythmer

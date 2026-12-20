@@ -88,13 +88,18 @@ namespace {
         for (const auto& entry : fs::directory_iterator(usb_devices, ec))
             write_line(entry.path() / "power" / "control", "on");
     }
+
+    // The plan's clock (shell/usb_host_plan.h).
+    uint64_t plan_ms() {
+        return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    }
 }
 
 // A port left a host (Rhythmer stopped or crashed with USB host On, or a switch that went wrong) goes back to a device
 // at start, so the row's Off is true, and again at exit, so SSH and the stock app find the gadget bound.
 UsbHost::UsbHost() {
     std::string mode = read_usb_mode();
-    if (mode == "on" || mode == "otg")
+    if (mode == "on" || mode == "otg" || gadget_network_out()) // out: it stopped between the two
         usb_host_set("off");
 }
 
@@ -104,13 +109,22 @@ UsbHost::~UsbHost() {
         usb_host_set("off");
 }
 
+void UsbHost::want(bool host) { plan.ask(host, plan_ms()); }
+
 UsbHost::Answer UsbHost::service() {
-    int8_t w = wanted.exchange(-1);
-    if (w < 0) return None;
-    std::string ret = usb_host_set(w ? "on" : "off");
+    const uint64_t wish = plan.due(plan_ms());
+    if (!wish) return None;
+    const bool on = UsbHostPlan::host(wish);
+    const std::string mode = on ? "on" : "off";
+    bool took = has_role(mode); // On and Off again before it was due: nothing to switch
+    if (!took) {
+        took = usb_host_set(mode).rfind("OK ", 0) == 0;
+        plan.switched(plan_ms());
+    }
     bool now_host = read_usb_mode() == "on";
     is_host.store(now_host, std::memory_order_relaxed);
-    if (ret.rfind("OK ", 0) == 0) return w ? HostOn : HostOff;
+    if (!plan.done(wish)) return None;
+    if (took) return on ? HostOn : HostOff;
     return now_host ? FailedOn : FailedOff;
 }
 
@@ -119,6 +133,11 @@ std::string UsbHost::read_usb_mode() {
     if (role_read.empty())
         return "";
     return role_read == "host" ? "on" : (role_read == "otg" ? "otg" : "off");
+}
+
+bool UsbHost::has_role(const std::string& mode) {
+    if (read_usb_mode() != mode) return false;
+    return mode == "on" || read_line(fs::path(find_gadget()) / "UDC") == usb_gadget;
 }
 
 bool UsbHost::write_usb_mode(const std::string& mode) {
@@ -149,6 +168,7 @@ std::string UsbHost::usb_host_set(const std::string& mode) {
     // Unbind the gadget (the dwc3 refuses a role change while bound). Bound again below.
     std::string found = find_gadget();
     if (!found.empty()) gadget = found;
+    std::string error;
     auto bind = [&] { return !gadget.empty() && write_line(fs::path(gadget) / "UDC", usb_gadget); };
     if (!gadget.empty() && read_line(fs::path(gadget) / "UDC") == usb_gadget)
         write_line(fs::path(gadget) / "UDC", "");
@@ -156,7 +176,15 @@ std::string UsbHost::usb_host_set(const std::string& mode) {
     // Allow 200 ms for the unbind to take effect
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
+    // Its network interface must not outlive the device it hangs on: listing the interfaces would then stop firmware
+    // 1.3's kernel (drivers/usb_gadget.h). No switch when it will not go.
+    if (mode == "on" && !gadget_take_network_out(error)) {
+        bind();
+        return "ERR " + error;
+    }
+
     if (!write_usb_mode(mode)) {
+        gadget_put_network_back(error);
         bind();
         return "ERR role couldn't be changed";
     }
@@ -166,6 +194,7 @@ std::string UsbHost::usb_host_set(const std::string& mode) {
 
     // Confirm that the kernel applied the requested role
     if (read_usb_mode() != mode) {
+        if (read_usb_mode() != "on") gadget_put_network_back(error);
         bind();
         return "ERR role couldn't be changed";
     }
@@ -176,6 +205,9 @@ std::string UsbHost::usb_host_set(const std::string& mode) {
         bind();
         return "OK on";
     }
+
+    // The computer's link again, as it was; audio and MIDI are bound below whether or not it came back.
+    gadget_put_network_back(error);
 
     // Back to a device: dwc3 adds its UDC again only once its gadget side is up, which can be after
     // `mode` already reads `device`. Bind until it takes, and say so when it never does.

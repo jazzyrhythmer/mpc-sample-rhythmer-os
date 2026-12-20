@@ -14,10 +14,11 @@
         if(steps_lane(t)!=8||key_label(t,8)!="1/16 REPEAT")return gen_failure(422,__LINE__);
         auto roll=std::find_if(pattern.events.begin(),pattern.events.end(),[](const Event& e){return e.key==8;});
         if(roll==pattern.events.end()||roll->length<2)return gen_failure(401,__LINE__);
-        x.ui.page=PageId::StepEdit;x.ui.step_pads=true;x.ui.held_step=13;Event edited;edited.key=8;edited.tick=13*x.pattern().q();x.pattern().add(edited);
+        x.ui.page=PageId::StepEdit;x.ui.set_step_pads(true);x.ui.held_step=13;Event edited;edited.key=8;edited.tick=13*x.pattern().q();x.pattern().add(edited);
         step_edit_page.wheel(x,1);if(steps_lane(t)!=9||key_label(t,9)!="1/16 DOWN")return gen_failure(423,__LINE__);
         x.ui.held_step=-1;x.ui.page=PageId::Edit;
         x.ui.break_perf_page=2;edit_page.pad(x,1,110,true);h.render(audio.data(),128,1);edit_page.pad(x,1,0,false);
+        for(unsigned wait=0;wait<100&&h.break_source_of(0)!=1;++wait)h.render(audio.data(),128,1);
         if(h.break_source_of(0)!=1)return gen_failure(402,__LINE__);
         Binding variation;variation.kind=Binding::Kind::BreakPerfParam;variation.id=1;variation.min=0;variation.max=127;x.apply(variation,73);h.render(audio.data(),128,1);
         edit_page.soft(x,2);h.render(audio.data(),128,1);x.gen_break_tick();if(t.break_perf[1]||t.break_perf[2])return gen_failure(424,__LINE__);

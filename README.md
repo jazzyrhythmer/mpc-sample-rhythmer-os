@@ -4,24 +4,24 @@ Turn your MPC Sample into an exploratory groovebox: diverse synth engines, hands
 
 **[DOWNLOAD & INSTALL](https://jazzyrhythmer.github.io/mpc-sample/installer/)** · **[FIRST GROOVE GUIDE](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html)** · **[READ THE MANUAL](https://jazzyrhythmer.github.io/mpc-sample/manual/)** · **[WEBSITE](https://jazzyrhythmer.github.io/mpc-sample/)**
 
-**RHYTHMER OS 0.4.0** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v0.13.2 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
+**RHYTHMER OS 0.5.0** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v1.0.3 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
 
 
-## RHYTHMER OS 0.4.0
+## RHYTHMER OS 0.5.0
 
 **26 engine entries · 70 complete kits · MPC Sample 1.4 support.**
 
-[Download & installation](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Current manual](https://jazzyrhythmer.github.io/mpc-sample/manual/) · [Release notes and downloads](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/tag/v0.4.0)
+[Download & installation](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Current manual](https://jazzyrhythmer.github.io/mpc-sample/manual/) · [Release notes and downloads](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/tag/v0.5.0)
 
 ## Your first groove with RHYTHMER OS.
 
-**Watch the groove, then follow the current written guide.** Follow drums, bass, FM-106 chords, an acid phrase and a chopped Think break from the first sound to a finished four-bar groove. Shape the sounds, balance the tracks and turn the loop into a mute jam.
+**Follow the video on your MPC Sample.** Record five parts, try one hat variation, keep a break performance and arrange four tracks into a song.
 
 [![Watch Your first groove with RHYTHMER OS — click to play the film](assets/preview/your-first-groove-v4.jpg)](https://jazzyrhythmer.github.io/mpc-sample/#first-groove)
 
-**[▶ WATCH THE FILM](https://jazzyrhythmer.github.io/mpc-sample/#first-groove)** &nbsp; · &nbsp; **[FOLLOW THE UPDATED GUIDE ↗](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html)** &nbsp; · &nbsp; [DOWNLOAD THE VIDEO ↗](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.4.0-beta.3-r2/RHYTHMER-Your-First-Groove-YouTube-v4.mp4)
+**[▶ WATCH THE FILM](https://jazzyrhythmer.github.io/mpc-sample/#first-groove)** &nbsp; · &nbsp; **[FOLLOW THE UPDATED GUIDE ↗](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html)** &nbsp; · &nbsp; [DOWNLOAD THE VIDEO ↗](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/First-Groove.mp4)
 
-*4 bars · 140 BPM · C minor. The video uses earlier screens; follow the updated guide for current menu names and controls.*
+*4 bars · 140 BPM · C minor. Each track has its own A1 clip. The guide includes the score and downloadable MIDI.*
 
 <p align="center"><img src="assets/manual/boot.png" width="560" alt="RHYTHMER OS startup design for MPC Sample"></p>
 
@@ -324,22 +324,24 @@ Choose one of 70 complete kits, replace only the pads you want to change, then s
 
 ## From a sound to a groove
 
+In CLIPS press SHIFT + B3 to open GEN. Try KIT LANE on a Rhythmer Kit pad, save a Break take with KEEP PERF, or use ARRANGE SONG with four existing clips. MIX SNAPSHOTS lets you blend two stored mixes using the physical fader.
+
 GEN can assign a kit and three complementary melodic roles to a chosen four-track group, or write MIDI for a range or a single track while keeping its instruments. A separate Chord GEN adds genre-based progressions, voicings and Block, Arp or Strum playing, following the project key/scale or a local override. Existing single-track generation remains available; Acid and Break retain their dedicated generators and performance workflows. The Melodee foundation supplies patterns, sequences, song arrangement, Freeze, mixing, effects, MIDI and USB features.
 
 **Save sounds for reuse. Save projects for the music.** User Sound and User Kit presets keep instrument/kit settings; project saving preserves the surrounding tracks, patterns and arrangement. [Save/load instructions](https://jazzyrhythmer.github.io/mpc-sample/manual/#6-edit-the-sound-then-save-a-reusable-preset) · [First pattern](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html).
 
 
-## Install the beta
+## Install RHYTHMER OS
 
 Use the **complete SD ZIP** from the [installation page](https://jazzyrhythmer.github.io/mpc-sample/installer/). It includes the app, plug-ins, kits, preset catalogue and current guides. Check the matching SHA-256 before copying the contents to the card root.
 
-Target: **MPC Sample AC50 with stock firmware 1.3.0.12, 1.4.0.7 or 1.4.0.8**. On 1.4, enable Developer Mode before direct installation. Back up the entire card first. Use the full SD ZIP for 0.4.0 so the app, plug-ins and catalogue match. Source archives contain corresponding code, not installers.
+Target: **MPC Sample AC50 with stock firmware 1.3.0.12, 1.4.0.7 or 1.4.0.8**. On 1.4, enable Developer Mode before direct installation. Back up the entire card first. Use the full SD ZIP for 0.5.0 so the app, plug-ins and catalogue match. Source archives contain corresponding code, not installers.
 
 [Installation / stock-app recovery](docs/SD_CARD_GUIDE.md) · [Release files and notes](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases)
 
 ## Source, credits and contributing
 
-This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild, start with [BUILD-0.3.0.md](docs/BUILD-0.3.0.md) and the matching application, engine-port and support-source archives.
+This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild, start with [BUILD-0.5.0.md](docs/BUILD-0.5.0.md) and the matching application, engine-port and support-source archives.
 
 Original engine names, licences and author credits are preserved. The current catalogue exposes 3,896 sound selections across 34 source views; original names and source credits are retained. External Sequential / Erica / Hrtl banks are excluded. [Original preset provenance](docs/ORIGINAL_PRESET_AUDIT_KO.md) · [Rhythmer presets](docs/RHYTHMER_PRESETS.md).
 
@@ -361,4 +363,4 @@ The `runtime/` tree in the OS repository contains the matching application sourc
 
 Built on **Melodee by Kerem Kiliç (Ellic Studio)**. Thanks to the original engine authors and open-source communities.
 
-New sources: [Amino](https://github.com/klaine/amino) · [Fizzik](https://github.com/filliformes/fizzik-move) · [Weird Dreams](https://github.com/filliformes/weird-dreams-move) · [KrautDrums](https://github.com/filliformes/krautdrums-move). Their pinned references and notices are retained in `release-ports/`.
+Engine source references: [Amino](https://github.com/klaine/amino) · [Fizzik](https://github.com/filliformes/fizzik-move) · [Weird Dreams](https://github.com/filliformes/weird-dreams-move) · [KrautDrums](https://github.com/filliformes/krautdrums-move). Their pinned references and notices are retained in `release-ports/`.

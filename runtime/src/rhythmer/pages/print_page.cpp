@@ -16,6 +16,10 @@
 // thaws), as does B3 with no pattern lit (it reads UNFREEZE then).
 #include "rhythmer/pages/common.h"
 #include "rhythmer/pages/pages.h"
+#include "rhythmer/shell/chain_notes.h"
+#include "rhythmer/shell/pattern_name.h"
+#include "rhythmer/ui/pad_grid.h"
+#include "rhythmer/ui/widgets.h"
 #include <cmath>
 
 namespace rhythmer {
@@ -23,14 +27,6 @@ using namespace ui;
 
 namespace {
 constexpr float cell = 31, gap = 3, grid = 4 * cell + 3 * gap;
-
-// A label in capitals over a value with a unit beside it.
-void block(Paint& p, float x, float y, float w, const juce::String& caps, const juce::String& value, const juce::String& unit,
-           juce::Colour value_colour) {
-    p.text(caps, x, y, w, 12, caps_text(colour::mid));
-    float vw = p.text(value, x, y + 13, w, 24, plain(value_colour, type::value, Weight::SemiBold));
-    if (unit.isNotEmpty()) p.text(unit, x + vw + 5, y + 21, w - vw - 5, 14, p.fit(unit, plain(colour::sec, type::body), w - vw - 5, type::floor));
-}
 
 juce::String clock(float seconds) {
     int s = int(std::lround(std::max(0.0f, seconds)));
@@ -54,11 +50,12 @@ void draw(Paint& p, const Snapshot& s) {
     const bool frozen = s.freeze[t].frozen();
     const auto& job = s.print;
     const bool ours = job.busy && job.track == t && job.freeze; // the print engine works on this sheet's track
-    // Freeze plan F2d: with Shift held (DEEP FREEZE on B3) every pattern with notes is lit, as a deep freeze takes them all.
+    // Freeze plan F2d: with Shift held (DEEP FREEZE on B3) every pattern that prints is lit, as a deep freeze takes them all.
     const bool all_lit = s.ui.shift && !printing;
     auto lit_at = [&](unsigned n) { return all_lit || sheet.picked(n); };
-    unsigned picked = 0, notes = 0;
-    for (unsigned n = 0; n < pattern_count; ++n) { notes += s.sketches[t][n].notes; picked += s.sketches[t][n].notes && lit_at(n); }
+    auto prints = [&](unsigned n) { return clip_prints(s.project, t, n, s.sketches[t][n].notes); }; // it has notes, or a MIDI FX plug-in plays in it
+    unsigned picked = 0, printable = 0;
+    for (unsigned n = 0; n < pattern_count; ++n) { printable += prints(n); picked += prints(n) && lit_at(n); }
 
     Header h = header_of(s);
     if (printing) h.left.push_back(pill(Icon::Snow, ours ? "PRINTING " + juce::String(job.through + (job.pattern >= 0)) + "/" + juce::String(job.count)
@@ -71,22 +68,22 @@ void draw(Paint& p, const Snapshot& s) {
         keys.glyphs[2] = Icon::Snow;
         keys.tints[2] = midi || !picked ? colour::dim : colour::ice;
         if (frozen && !picked) { keys.labels[2] = "UNFREEZE"; keys.glyphs[2] = Icon::None; keys.tints[2] = colour::text; } // nothing lit: live again
-        if (s.ui.shift) { // freeze plan F2d: the whole track, its plug-ins let go after; B1 live again
-            keys.labels = {frozen ? "UNFREEZE" : "", "", "DEEP FREEZE"};
-            keys.icons = {};
-            keys.glyphs[2] = Icon::DeepSnow;
-            keys.tints[2] = midi || !notes || deep ? colour::dim : colour::ice;
-        }
+        SoftKeys shift {{frozen ? "UNFREEZE" : "", "", "DEEP FREEZE"}, -1, c}; // freeze plan F2d: the whole track, its plug-ins let go after; B1 live again
+        shift.glyphs[2] = Icon::DeepSnow;
+        shift.tints[2] = midi || !printable || deep ? colour::dim : colour::ice;
+        keys = key_rows(s, std::move(keys), std::move(shift));
     }
     frame(p, s, keys, h);
 
     // The patterns as the pads sit: pads 13-16 along the top, 1-4 along the bottom.
     float gx = zone::pad, gy = zone::picture_y + (zone::picture_h - grid) / 2;
     unsigned live = s.playing ? s.playing_patterns[t] % pattern_count : track.pattern % pattern_count;
+    const PadGrid pads {gx, gy, cell, cell, gap, gap};
     for (unsigned k = 0; k < pattern_pads; ++k) {
-        unsigned n = s.ui.pad_pattern(k), row = 3 - k / 4, column = k % 4;
-        float x = gx + column * (cell + gap), y = gy + row * (cell + gap);
-        bool has = s.sketches[t][n].notes, lit = has && lit_at(n);
+        unsigned n = s.ui.pad_pattern(k);
+        const PadCell at = pads.at(k);
+        const float x = at.x, y = at.y;
+        bool has = prints(n), lit = has && lit_at(n);
         juce::Colour text = colour::dim;
         bool snow = false;
         if (printing && lit && ours && job.is_done(n)) { p.fill(x, y, cell, cell, c.withAlpha(0.8f), 5); text = colour::bg; snow = true; }
@@ -116,33 +113,48 @@ void draw(Paint& p, const Snapshot& s) {
     float x = gx + grid + 14, w = zone::width - zone::pad - x, y = zone::picture_y + 6;
     if (printing) {
         if (ours && job.times_real > 0) {
-            block(p, x, y, w, "SPEED", juce::String::fromUTF8("\xc3\x97") + juce::String(job.times_real, 1), "real time", colour::ice);
-            block(p, x, y + 44, w, "LEFT", clock(job.seconds_left), "", colour::text);
+            fact(p, x, y, w, "SPEED", juce::String::fromUTF8("\xc3\x97") + juce::String(job.times_real, 1), "real time", colour::ice);
+            fact(p, x, y + 44, w, "LEFT", clock(job.seconds_left), "", colour::text);
         } else {
-            block(p, x, y, w, "SPEED", juce::String::fromUTF8("\xe2\x80\x94"), "", colour::dim);
-            block(p, x, y + 44, w, "LEFT", juce::String::fromUTF8("\xe2\x80\x94"), "", colour::dim);
+            fact(p, x, y, w, "SPEED", juce::String::fromUTF8("\xe2\x80\x94"), "", colour::dim);
+            fact(p, x, y + 44, w, "LEFT", juce::String::fromUTF8("\xe2\x80\x94"), "", colour::dim);
         }
-        juce::String now = ours && job.pattern >= 0 ? "P" + juce::String(job.pattern + 1) : juce::String(ours ? "MAPPING" : "WAITING");
+        juce::String now = ours && job.pattern >= 0 ? juce::String(pattern_name(unsigned(job.pattern))) : juce::String(ours ? "MAPPING" : "WAITING");
         p.text(now, x, y + 92, w, 12, caps_text(colour::mid));
         float by = y + 108, bw = w;
         p.fill(x, by, bw, 6, colour::quiet, 3);
         float done = ours && job.count ? (float(job.through) + (job.pattern >= 0 ? job.fraction : 0)) / float(job.count) : 0;
         if (done > 0) p.fill(x, by, bw * std::clamp(done, 0.0f, 1.0f), 6, colour::ice, 3);
-    } else {
-        block(p, x, y, w, "PATTERNS", juce::String(picked), "of " + juce::String(notes), colour::text);
-        if (midi) {
-            block(p, x, y + 44, w, "MIDI TRACKS", "Later", "", colour::amber);
-        } else {
-            double bytes = 0;
-            for (unsigned n = 0; n < pattern_count; ++n) if (s.sketches[t][n].notes && lit_at(n)) bytes += print_bytes(s, t, n, sheet.tail);
-            double mb = bytes / (1024.0 * 1024.0);
-            block(p, x, y + 44, w, "CARD", mb >= 10 ? juce::String(int(std::lround(mb))) : juce::String(mb, 1), "MB", colour::text);
-            float load = s.machine.track_load[t];
-            float saved = frozen ? (s.live_load[t] > 0 ? std::max(0.0f, s.live_load[t] - load) : -1) : load;
-            block(p, x, y + 88, w, "CPU", saved < 0 ? juce::String::fromUTF8("\xe2\x80\x94")
-                                                    : juce::String::fromUTF8("\xe2\x88\x92") + juce::String(int(std::lround(saved * 100))),
-                  saved < 0 ? juce::String() : juce::String("% of a block"), colour::ice);
-        }
+    } else if (midi) {
+        fact(p, x, y, w, "MIDI TRACKS", "Later", "", colour::amber);
+    } else { // as System draws them: the card's room and the CPU as bars, the share the prints take or free in ice.
+        // Which patterns and how many: the cells' (lit, the snowflake).
+        auto meter = [&](float my, Icon glyph, const char* caps, const juce::String& value, juce::Colour value_colour, float kept, float part) {
+            icon(p, glyph, x, my + 1, 12, colour::sec, 1.4f);
+            p.text(caps, x + 17, my, 60, 14, caps_text(colour::mid));
+            const auto vs = plain(value_colour, type::body, Weight::SemiBold);
+            const float vw = p.width(value, vs);
+            p.text(value, x + w - vw, my - 1, vw + 1, 16, vs);
+            const float by = my + 20;
+            p.fill(x, by, w, 6, colour::line, 3);
+            kept = std::clamp(kept, 0.0f, 1.0f); part = std::clamp(part, 0.0f, 1.0f - kept);
+            if (kept > 0) p.fill(x, by, w * kept, 6, colour::sec, 3);
+            if (part > 0) p.fill(x + w * kept, by, std::max(2.0f, w * part), 6, colour::ice, 3);
+        };
+        double bytes = 0;
+        for (unsigned n = 0; n < pattern_count; ++n) if (prints(n) && lit_at(n)) bytes += print_bytes(s, t, n, sheet.tail);
+        const double mb = bytes / (1024.0 * 1024.0);
+        const auto& m = s.machine;
+        const float total = m.card && m.card_total ? float(m.card_total) : 0;
+        const float used = total > 0 ? 1 - float(m.card_free) / total : 0;
+        meter(y, Icon::Card, "CARD", (mb >= 10 ? juce::String(int(std::lround(mb))) : juce::String(mb, 1)) + " MB", colour::text, used,
+              total > 0 ? float(bytes) / total : 0);
+        // CPU: the track's share of a block, the part freezing frees in ice (frozen: what it freed).
+        const float load = m.track_load[t];
+        const float live = frozen ? s.live_load[t] : load;
+        const float saved = frozen ? (s.live_load[t] > 0 ? std::max(0.0f, s.live_load[t] - load) : -1) : load;
+        meter(y + 44, Icon::Chip, "CPU", saved < 0 ? juce::String::fromUTF8("\xe2\x80\x94") : juce::String::fromUTF8("\xe2\x88\x92") + juce::String(int(std::lround(saved * 100))) + " %",
+              saved < 0 ? colour::dim : colour::ice, saved < 0 ? load : std::max(0.0f, live - saved), std::max(0.0f, saved));
     }
     knob_strip(p, cards_of(s)); // K1 TAP, K2 TAIL (shell/bindings.cpp)
 }
@@ -167,7 +179,7 @@ void nudge(Context& c, int way) {
     if (c.ui.print_sheet.printing) return;
     int bank = std::clamp(int(c.ui.pattern_bank) + way, 0, int(pattern_banks) - 1);
     c.ui.pattern_bank = uint8_t(bank);
-    c.notice(std::string("Bank ") + char('A' + bank));
+    c.notice(ui::Icon::Pattern, std::string("Bank ") + char('A' + bank));
 }
 } // namespace
 

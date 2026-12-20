@@ -9,6 +9,7 @@
 // Simpler comes up empty), a path relative to the project folder without
 // Live's own "Ableton Project Info" beside it (so paths here are relative to
 // the set, RelativePathType 1).
+#include "rhythmer/model/break_playback.h"
 #include "rhythmer/shell/live_export.h"
 #include "rhythmer/engine/engine_info.h"
 #include "rhythmer/engine/midi_engine.h"
@@ -301,7 +302,7 @@ int colour_of(unsigned index, const LiveColours* colours) {
 // The notes a planned track plays of `written` (a Rhythmer pattern of its track), in beats from the pattern's top.
 std::vector<Note> notes_of(const Project& project, const Planned& planned, const Pattern& written, const std::set<int>& moved, double& length_beats) {
     const Track& track = project.tracks[planned.index];
-    const Pattern played = played_pattern(written, track.speed);
+    const Pattern played = track_playback(written, track);
     const uint32_t length = std::max<uint32_t>(played.length, 1);
     length_beats = beats_of(length);
     std::vector<Note> out;

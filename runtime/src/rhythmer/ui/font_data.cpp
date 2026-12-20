@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 // Rubik and the faces Settings > SCREEN > Font offers (each SIL Open Font
 // License 1.1, by its own authors, except Rhythmer Pixel, Rhythmer's own,
-// drawn into build/deps by tools/gen_pixel_font.py), embedded so the binary carries them to the MPC and
+// drawn into build/deps by tools/gen_pixel_font.py), and National Park (OFL
+// 1.1 too), which the built-in MIDI FX's screens alone are set in, embedded so
+// the binary carries them to the MPC and
 // to host previews. src/rhythmer/dependencies.py fetches the pinned files; the
 // assembler reads them from the build folder (make runs at the repository root).
 #include "rhythmer/ui/font_data.h"
@@ -63,5 +65,11 @@ rhythmer_pixelnarrow_start:
     .incbin "build/deps/fonts/rhythmerpixel/RhythmerPixelNarrow.ttf"
     .global rhythmer_pixelnarrow_end
 rhythmer_pixelnarrow_end:
+    .balign 16
+    .global rhythmer_nationalpark_start
+rhythmer_nationalpark_start:
+    .incbin "build/deps/fonts/nationalpark/face.ttf"
+    .global rhythmer_nationalpark_end
+rhythmer_nationalpark_end:
     .previous
 )");

@@ -10,6 +10,8 @@
 #include "rhythmer/engine/engine_host.h"
 #include <filesystem>
 #include <ctime>
+#include "rhythmer/shell/selected_track.h"
+#include "rhythmer/shell/page_stack.h"
 #include "rhythmer/shell/print_engine.h"
 
 namespace rhythmer {
@@ -17,12 +19,13 @@ namespace fs=std::filesystem;
 uint64_t Context::project_save_hash() {
     PluginStates states; if(plugins)states=plugins->states();
     auto bytes=rhythmer::save_project(project,patterns,&states,&prints);
+    perfBank.write(bytes);
     write_jams(bytes,jams);
     return recovery_file::hash(bytes);
 }
 bool Context::queue_project_save(const std::string& path, bool recovery, bool new_identity) {
     if(!store||path.empty())return false;
-    if(save_pending){notice("Wait for saving to finish");return false;}
+    if(save_pending || file_save_out()){notice("Wait for saving to finish");return false;}
     ProjectStore::View view;store->view(view);
     if(view.root.empty()){notice("No SD card for saving");return false;}
     if(ui.recording||host_recording()||(printer&&(printer->busy()||freeze_waiting))){notice("Finish recording or printing first");return false;}
@@ -37,9 +40,15 @@ bool Context::queue_project_save(const std::string& path, bool recovery, bool ne
     if(new_identity||!recovery_file::valid_id(id))id=new_identity||project_path.empty()?recovery_file::new_id():recovery_file::legacy_id(project_path);
     std::snprintf(copy->recovery_id,sizeof(copy->recovery_id),"%s",id.c_str());
     if(!recovery)std::snprintf(copy->name,sizeof(copy->name),"%s",fs::path(path).stem().c_str());
-    PluginStates states;if(plugins)states=plugins->states();
+    PluginStates states;
+    uint32_t late = 0;
+    if (plugins) states = plugins->states(&late);
+    plugins_late = late != 0;
+    if (late) { notice("Plug-in busy: retry save"); return false; }
     save_bytes=rhythmer::save_project(*copy,patterns,&states,&prints);
+    perfBank.write(save_bytes);
     write_jams(save_bytes,jams);
+    write_selected_track(save_bytes, ui.track, in_seq_mode(ui));
     save_linked_bytes.clear();
     save_samples.clear();
     save_sample_chops.clear();
@@ -55,7 +64,9 @@ bool Context::queue_project_save(const std::string& path, bool recovery, bool ne
             name_copies(*copy, save_samples);
             save_linked_bytes = std::move(save_bytes);
             save_bytes = rhythmer::save_project(*copy, patterns, &states, &prints);
+            perfBank.write(save_bytes);
             write_jams(save_bytes, jams);
+            write_selected_track(save_bytes, ui.track, in_seq_mode(ui));
         }
     }
     if(recovery){recovery_file::append_origin(save_bytes,recovered_project?recovery_origin:project_path);recovery_file::append_text(save_bytes,"RCMP",slot);}
@@ -65,7 +76,7 @@ bool Context::queue_project_save(const std::string& path, bool recovery, bool ne
 }
 void Context::open_project_save(bool as_new) {
     if(!store)return;
-    if(save_pending){notice("Wait for saving to finish");return;}
+    if(save_pending || file_save_out()){notice("Wait for saving to finish");return;}
     ProjectStore::View v;store->view(v);if(v.root.empty()){notice("No SD card for saving");return;}
     save_old_folder=project_folder;
     save_picker_from=project_path;
@@ -84,13 +95,6 @@ void Context::cancel_project_save() {
     if(store)store->list(project_folder);
     save_target.clear();after_project_save=0;after_project_path.clear();
     notice("Save cancelled");
-}
-void Context::cancel_name() {
-    const auto target=ui.name.target;ui.name.target=NameTarget::None;
-    if(target==NameTarget::ProjectSave||target==NameTarget::ProjectSaveAs) {
-        // Back from naming returns to the destination browser; B1 CANCEL there cancels the entire save.
-        ui.project_save_picker=true;
-    }
 }
 void Context::project_save_choose_folder() {
     if(!store)return;
@@ -123,12 +127,16 @@ void Context::commit_project_save() {
 }
 void Context::request_project_open(const std::string& path) {
     if(!store||path.empty())return;
-    if(save_pending){notice("Wait for saving to finish");return;}
+    if(save_pending || file_save_out()){notice("Wait for saving to finish");return;}
     if(dirty){after_project_save=1;after_project_path=path;ask(*this,UiState::Ask::ProjectChanges,0);return;}
     store->load(path);
 }
 void Context::project_changes_answer(bool save) {
-    if(save){save_project();return;}
+    if (save) {
+        if (project_path.empty() || recovered_project || import_unsaved) open_project_save(false);
+        else if (!queue_project_save(project_path, false)) { after_project_save=0; after_project_path.clear(); }
+        return;
+    }
     // The current project stays recoverable until the replacement actually opens.
     project_continue();
 }
@@ -148,7 +156,7 @@ void Context::project_save_tick() {
     }
     if(save_pending&&!save_queued&&!(library&&library->loops_busy())) {
         if(library&&library->loop_save_errors()!=save_loop_errors){save_pending=false;last_save_failed=true;after_project_save=0;after_project_path.clear();notice("Loop save failed: project was not replaced");return;}
-        save_queued=store->save(save_target,std::move(save_bytes),save_from,save_is_recovery,save_ticket,save_media,
+        save_queued=store->checkpoint(save_target,std::move(save_bytes),save_from,save_is_recovery,save_ticket,save_media,
                                  std::move(save_linked_bytes), std::move(save_samples), std::move(save_sample_chops));
         if(!save_queued){save_pending=false;last_save_failed=true;notice("Save queue full: try SAVE again");after_project_save=0;after_project_path.clear();}
     }

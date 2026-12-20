@@ -1,22 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// PROJECT (Shift + Pad 16): SAVE, OPEN and NEW using native tiles and browser.
-// SHIFT + B1 chooses SAVE AS; SHIFT + B3 opens per-project RECOVERY entries.
-// Save destinations reuse the native folder list with explicit USE FOLDER and name confirmation.
-// OPEN/NEW protect unsaved work; recovery never overwrites manual files.
+// PROJECT (Shift + Pad 16): the open project's three jobs as tiles under
+// the keys: B1 SAVE AS (the Name sheet, then a file of its own; the project
+// saves itself in the background, shell/autosave.h; Autosave off: B1 SAVE,
+// Shift + B1 SAVE AS), B2 OPEN (the list), B3
+// NEW (asks first, as the MPC does). The wheel moves the highlight across
+// the three, Push presses it (SAVE AS first). Settings and About are Shift + Pad 8's.
+// The list behind OPEN: projects are files on the SD card, as many as it
+// holds, in folders; SD card access at the top lends the card to a computer
+// (pages/card_access_page.cpp). Each row a glyph first and its facts last.
+// The wheel moves; Push or B3 opens: a folder goes in (B1 or Shift + Push
+// comes back out; at the top up into the card's own folders, read only, and
+// at the card's top back to the tiles), a project's sheet opens
+// its jobs as cards, the likely one first and lit (Save on the open one, Load
+// on another; the wheel moves, Push does it, B1 back): on the open one Save, Save as new, Rename, Duplicate,
+// Move to folder, New folder here, Open at start, Delete; on another Load,
+// Load kit (its pads and samples onto the selected track, no patterns) and
+// the same. Delete asks once more. Save as new and Rename open the Name
+// sheet; Move to folder opens a picker of every folder (the wheel picks,
+// Push or B3 moves, B1 backs out). K1 jumps, K2 sorts. Shift + B3 stars a project; STARRED and RECENT lead the
+// projects' own folder and the card's top (issue 182). B2 picks the drive:
+// the card, or the internal one (the stock app's projects, its Autosave and
+// the factory Demos and Kits, read only: Load and Load kit).
+#include "rhythmer/shell/app_profile.h"
 #include "rhythmer/pages/common.h"
+#include "rhythmer/pages/project_sheet.h"
 #include "rhythmer/pages/pages.h"
+#include "rhythmer/shell/ask.h"
+#include "rhythmer/shell/delete_jobs.h"
+#include "rhythmer/shell/device_places.h"
 #include "rhythmer/shell/key_pick.h"
 #include "rhythmer/shell/project_store.h"
-#include "rhythmer/shell/app_profile.h"
+#include "rhythmer/shell/sample_lists.h"
+#include "rhythmer/ui/app_look.h"
 #include "rhythmer/ui/widgets.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <vector>
-#include <chrono>
-#include <ctime>
-#include "rhythmer/shell/recovery_file.h"
 
 namespace rhythmer {
 namespace {
@@ -28,18 +50,16 @@ enum Action { Load, Save, SaveAsNew, Rename, Duplicate, MoveTo, NewFolder, OpenA
 
 // The sheet's rows for an entry: the open project's, or another's with Load first. REVERT (issue 18) on the open
 // one while it has a file and changes since it was saved: the file opened again, the changes left behind.
-unsigned actions(bool open, std::array<Action, 9>& out, bool mpc = false, bool revert = false) {
+// In STARRED and RECENT (`listed`) there is no folder to make a new one in.
+unsigned actions(bool open, std::array<Action, 9>& out, bool mpc, bool revert, bool listed) {
     if (mpc) { out[0] = Load; out[1] = LoadKit; return 2; } // the MPC's own file is only ever read
-    if (open && revert) { out = {Save, Revert, SaveAsNew, Rename, Duplicate, MoveTo, NewFolder, OpenAtStart, Delete}; return 9; }
-    if (open) { out = {Save, SaveAsNew, Rename, Duplicate, MoveTo, NewFolder, OpenAtStart, Delete}; return 8; }
-    out = {Load, LoadKit, Duplicate, Rename, MoveTo, NewFolder, OpenAtStart, Delete};
-    return 8;
+    unsigned n = 8;
+    if (open && revert) { out = {Save, Revert, SaveAsNew, Rename, Duplicate, MoveTo, NewFolder, OpenAtStart, Delete}; n = 9; }
+    else if (open) out = {Save, SaveAsNew, Rename, Duplicate, MoveTo, NewFolder, OpenAtStart, Delete};
+    else out = {Load, LoadKit, Duplicate, Rename, MoveTo, NewFolder, OpenAtStart, Delete};
+    return listed ? unsigned(std::remove(out.begin(), out.begin() + n, NewFolder) - out.begin()) : n;
 }
 // Whether the open project can go back to its file (REVERT on its sheet).
-bool confirm_load_in_sheet(bool dirty, bool autosave, const std::string& path) {
-    return app_profile().stock_projects && dirty && saves_by_hand(autosave, path);
-}
-
 bool can_revert(bool dirty, const std::string& path) { return dirty && !path.empty(); }
 
 // The card itself: Rhythmer/Projects' grandparent.
@@ -47,6 +67,7 @@ std::string card_dir(const ProjectStore::View& v) { return v.root.empty() ? std:
 
 // The list's rows: SD card access at the top of every folder, then the folder's entries.
 constexpr unsigned first_entry = 1;
+unsigned first_row(const std::string& folder) { return first_entry + (has_project_lists(folder) ? 2 : 0); } // under STARRED and RECENT (issue 182)
 const ProjectEntry* entry_at(const ProjectStore::View& v, unsigned row) {
     return row >= first_entry && row - first_entry < v.entries.size() ? &v.entries[row - first_entry] : nullptr;
 }
@@ -70,42 +91,35 @@ juce::String free_text(uint64_t bytes) {
     return text;
 }
 
-// Folders first, then projects newest first or by name, as K3 says.
-void sort_view(ProjectStore::View& v, unsigned by_name) {
-    std::stable_sort(v.entries.begin(), v.entries.end(), [&](const ProjectEntry& a, const ProjectEntry& b) {
-        if (a.kind != b.kind) return a.kind == ProjectEntry::Kind::Folder;
-        if (by_name || a.kind == ProjectEntry::Kind::Folder) return a.name < b.name;
-        return a.modified > b.modified;
-    });
-}
 juce::String count_text(unsigned n, const char* one, const char* many) { return juce::String(n) + " " + (n == 1 ? one : many); }
 
 // The three jobs as tiles under the keys.
 void draw_tiles(Paint& p, const Snapshot& s, const ProjectStore::View& v) {
     Header h = header_of(s);
     if (v.root.empty()) h.left.push_back(pill(Icon::Card, "NO CARD", amber));
-    else if(s.saving) h.left.push_back(pill(Icon::Save, "SAVING", colour::text));
     else if (s.dirty) h.left.push_back(pill(Icon::Rec, "UNSAVED", amber)); // until the background save a moment later (shell/autosave.h)
     else if (!s.project_path.empty()) h.left.push_back(pill(Icon::Check, "SAVED", colour::play));
     h.right.push_back(label(s.project.name));
     unsigned pick = s.ui.project_pick % 3; // the wheel's tile, raised; Push presses its key
-    SoftKeys keys {{s.ui.shift ? "SAVE AS" : "SAVE", "OPEN", s.ui.shift ? "RECOVERY" : "NEW"}, int(pick), colour::text};
+    // B1 saves the project to its file (SAVE AS while it has none), Shift + B1 SAVE AS, with Autosave on or off (D5-A;
+    // issue 63). Shift + B2: Autosave on or off, here beside the saves (step 8; Settings keeps the value).
+    const bool saved = !s.project_path.empty(), by_hand = saved && !s.ui.shift;
+    const bool autosave = s.ui.shift; // Shift held: B2 is Autosave's
+    SoftKeys keys {{saved ? "SAVE" : "SAVE AS", "OPEN", "NEW"}, -1, colour::text};
     keys.glyphs = {Icon::Save, Icon::Folder, Icon::Plus};
-    frame(p, s, keys, h);
-    juce::String fresh = s.dirty ? juce::String("ASKS FIRST") : juce::String();
-    key_tiles(p, {word_sub_tile(Icon::Save, s.ui.shift ? "SAVE AS" : "SAVE", s.ui.shift || s.project_path.empty() ? "PICK FOLDER" : "CURRENT FILE", pick == 0),
-                  word_sub_tile(Icon::Folder, "OPEN", v.root.empty() ? juce::String("NO CARD") : juce::String("BROWSE"), pick == 1),
-                  word_sub_tile(Icon::Plus, s.ui.shift ? "RECOVERY" : "NEW", s.ui.shift ? "LAST WORK" : fresh, pick == 2)});
-    p.text("SHIFT: SAVE AS / RECOVERY", zone::pad, zone::knobs_y, zone::width-2*zone::pad, 12, caps_text(colour::mid));
-    if(!s.recovery_status.empty())p.text(s.recovery_status,zone::pad,zone::knobs_y+16,zone::width-2*zone::pad,14,plain(colour::mid,type::small,Weight::Regular));
-    if(!s.project_path.empty()) {
-        const auto card=card_dir(v); const auto parent=std::filesystem::path(s.project_path).parent_path();
-        juce::String location = recovery_file::under(parent,std::filesystem::path(v.root).parent_path()/"Autosave") ? juce::String("RECOVERED COPY / SAVE TO KEEP")
-            : parent.string().rfind(card+"/",0)==0 ? "SD / "+juce::String(parent.string().substr(card.size()+1)).replace("/"," / ") : juce::String(parent.string());
-        auto style=plain(colour::mid,type::small,Weight::Regular);
-        while(location.length()>5 && p.width(location,style)>zone::width-2*zone::pad)location="..."+location.substring(4);
-        p.text(location,zone::pad,zone::knobs_y+32,zone::width-2*zone::pad,14,style);
-    }
+    SoftKeys shift {{"SAVE AS", "AUTOSAVE", "RECOVERY"}, -1, colour::text};
+    keys.bright = shift.bright = uint8_t(1u << pick);
+    shift.glyphs = {Icon::Save, own_marks() ? Icon::None : Icon::Check, Icon::Plus};
+    if (own_marks()) { shift.toggles = 2; shift.lit = s.ui.settings.autosave ? 2 : 0; }
+    frame(p, s, key_rows(s, std::move(keys), std::move(shift)), h);
+    unsigned projects = 0;
+    for (const auto& e : v.entries) projects += e.kind == ProjectEntry::Kind::Project;
+    juce::String fresh = s.dirty ? "ASK FIRST" : "";
+    key_tiles(p, {by_hand ? word_sub_tile(Icon::Save, "SAVE", s.dirty ? "UNSAVED" : "SAVED", pick == 0)
+                          : word_sub_tile(Icon::Save, "SAVE AS", "NEW NAME", pick == 0),
+                  autosave ? word_sub_tile(Icon::Check, "AUTOSAVE", s.ui.settings.autosave ? "ON" : "OFF", pick == 1)
+                           : word_sub_tile(Icon::Folder, "OPEN", v.root.empty() ? juce::String("NO CARD") : count_text(projects, "PROJECT", "PROJECTS"), pick == 1),
+                  word_sub_tile(Icon::Plus, s.ui.shift ? "RECOVERY":"NEW", s.ui.shift ? "LAST WORK":fresh, pick == 2)});
 }
 
 // One row of the list: a glyph, the name, its facts at the right edge.
@@ -115,11 +129,8 @@ void draw_row(Paint& p, const Snapshot& s, const ProjectStore::View& v, unsigned
     auto glyph_c = current ? colour::text : colour::mid;
     auto facts = plain(colour::mid, type::small, Weight::SemiBold);
     float tx = x + 28;
-    if (s.ui.project_save_picker && on_card(n)) {
-        icon(p, Icon::Save, x + 10, cy - 6, 12, glyph_c, 1.4f);
-        p.text("SAVE IN THIS FOLDER", tx, y, right - tx, list_row_h, plain(colour::text, type::list, Weight::Medium));
-        return;
-    }
+    if(s.project_folder==":recovery" && on_card(n)){p.text("Back to Project",tx,y,w-20,list_row_h,plain(colour::text,type::list));return;}
+    if (s.ui.project_save_picker && on_card(n)) {p.text("Use current folder",tx,y,w-20,list_row_h,plain(colour::text,type::list));return;}
     if (on_card(n)) { // the card, to a computer over USB-C
         icon(p, Icon::Card, x + 10, cy - 6, 12, glyph_c, 1.4f);
         float fw = p.width("USB-C", caps_text(colour::mid));
@@ -132,7 +143,7 @@ void draw_row(Paint& p, const Snapshot& s, const ProjectStore::View& v, unsigned
     if (!e) return;
     bool open = e->kind == ProjectEntry::Kind::Project && e->path == s.project_path;
     if (e->kind == ProjectEntry::Kind::Folder) {
-        icon(p, Icon::Folder, x + 10, cy - 6, 12, glyph_c, 1.4f);
+        icon(p, e->list == 1 ? Icon::Star : e->list == 2 ? Icon::Clock : Icon::Folder, x + 10, cy - 6, 12, glyph_c, 1.4f);
         icon(p, Icon::ChevronRight, right - 10, cy - 5, 10, colour::dim, 1.6f);
         juce::String count(e->projects);
         float cw = p.width(count, facts);
@@ -149,17 +160,15 @@ void draw_row(Paint& p, const Snapshot& s, const ProjectStore::View& v, unsigned
             if (s.dirty) { right -= 9; p.circle(right + 2, cy, 2.5f, amber); }
             right -= 6;
         } else {
-            juce::String meta = e->mpc() ? juce::String("MPC")
+            const bool listed = project_list_folder(v.folder); // there: the folder it is in, when not the projects' own
+            const std::string in = listed && std::filesystem::path(e->path).parent_path() != std::filesystem::path(v.root) ? list_where(e->path) : std::string();
+            juce::String meta = !in.empty() ? juce::String::fromUTF8(in.c_str()) : e->mpc() ? juce::String("MPC")
                               : count_text(e->tracks, "track", "tracks") + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(e->tempo / 10) + " BPM";
-            if(s.project_folder==":recovery") {
-                const auto stamp=std::filesystem::file_time_type(std::filesystem::file_time_type::duration(e->modified));
-                const auto time=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()+std::chrono::duration_cast<std::chrono::system_clock::duration>(stamp-std::filesystem::file_time_type::clock::now()));
-                std::tm local{};localtime_r(&time,&local);char date[24];std::strftime(date,sizeof date,"%m/%d %H:%M",&local);meta=date;
-            }
             float mw = p.width(meta, facts);
             p.text(meta, right - mw, y, mw + 1, list_row_h, facts);
             right -= mw + 8;
         }
+        if (e->starred && v.folder != starred_projects) { star(p, right - 5.5f, cy, 5.5f, current ? colour::text : colour::mid); right -= 19; } // on STARRED every row is
     }
     auto name = plain(current || open ? colour::text : colour::sec, type::list, current ? Weight::Medium : Weight::Regular);
     p.text(e->name, tx, y, right - tx, list_row_h, p.fit(e->name, name, right - tx, type::floor));
@@ -167,26 +176,35 @@ void draw_row(Paint& p, const Snapshot& s, const ProjectStore::View& v, unsigned
 
 void draw(Paint& p, const Snapshot& s) {
     auto v = s.projects;
-    sort_view(v, s.ui.project_sort);
+    sort_projects(v, s.ui.settings.project_sort);
     if (!s.ui.project_list) { draw_tiles(p, s, v); return; }
     Header h = header_of(s);
     const bool inside = on_internal(s.project_folder);
-    juce::String where = s.project_folder == ":recovery" ? juce::String("RECOVERY") : inside ? "INTERNAL" + juce::String(s.project_folder.substr(std::strlen(internal_folder))).replace("/", " / ")
+    juce::String where = s.project_folder==":recovery" ? juce::String("RECOVERY") : inside ? "INTERNAL" + juce::String(s.project_folder.substr(std::strlen(internal_folder))).replace("/", " / ")
                        : v.root.empty() ? juce::String("NO CARD")
+                       : s.project_folder == starred_projects ? juce::String("STARRED") : s.project_folder == recent_projects ? juce::String("RECENT")
                        : on_card_top(s.project_folder) ? "SD" + juce::String(s.project_folder.substr(std::strlen(card_folder))).replace("/", " / ")
                        : s.project_folder.rfind("MPC Sample", 0) == 0 ? "SD / MPC PROJECTS" + juce::String(s.project_folder.substr(10)).replace("/", " / ")
                        : "SD / PROJECTS" + (s.project_folder.empty() ? juce::String() : " / " + juce::String(s.project_folder));
     h.left.push_back(pill(where));
     if (v.free_bytes) h.right.push_back(pill(Icon::Card, free_text(v.free_bytes)));
-    if(s.ui.project_kit_only) h.left.push_back(chip("LOAD KIT",colour::text));
     bool sheet = s.ui.sheet_open;
     unsigned count = project_rows(v.entries.size()), cursor = std::min<unsigned>(s.ui.project_cursor, std::max(count, 1u) - 1);
     const auto* in_hand = entry_at(v, cursor);
-    bool open_one = in_hand && in_hand->path == s.project_path, mpc = in_hand && (in_hand->mpc() || s.project_folder == ":recovery");
-    if (s.ui.project_save_picker) frame(p, s, {{"CANCEL", "NEW FOLDER", "USE FOLDER"}, 2, colour::text}, h);
-    else if (s.ui.move_open) frame(p, s, {{"BACK", "", "MOVE"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}, h);
+    if(s.project_folder==":recovery") frame(p,s,{{"BACK","","LOAD"},2,colour::text},h);
+    else if (s.ui.project_save_picker) frame(p,s,{{"CANCEL","NEW FOLDER","USE FOLDER"},2,colour::text},h);
+    else if (s.ui.move_open) frame(p, s, SoftKeys {{"BACK", "", "MOVE"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}.with_bright(2), h);
     else if (sheet) frame(p, s, {{"BACK", "", ""}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h); // the cards
-    else frame(p, s, {{"BACK", inside ? "CARD" : "INTERNAL", s.ui.project_kit_only ? "LOAD KIT" : "OPEN"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}, h); // B2: the other drive
+    else {
+        SoftKeys keys {{"BACK", inside ? "CARD" : "INTERNAL", "OPEN"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
+        keys.bright = 4;
+        keys.glyphs[1] = Icon::ArrowRight; // the other drive
+        const bool lists = !app_profile().stock_projects, stars = lists && in_hand && in_hand->kind == ProjectEntry::Kind::Project; // issue 182: its LED says whether it is starred
+        SoftKeys shift {{"BACK", "FIND", stars ? "STAR" : lists ? "" : "OPEN"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, lists ? KeyIcon::None : KeyIcon::Check}}; // issue 94
+        if (!lists) shift.bright = 4;
+        if (stars) { shift.bright = 4; shift.glyphs[2] = Icon::Star; shift.toggles = 4; shift.lit = in_hand->starred ? 4 : 0; }
+        frame(p, s, key_rows(s, std::move(keys), std::move(shift)), h);
+    }
 
     unsigned first = cursor < 3 ? 0 : std::min(cursor - 3, count > visible ? count - visible : 0);
     for (unsigned row = 0; row < visible && first + row < count; ++row)
@@ -227,75 +245,66 @@ void draw(Paint& p, const Snapshot& s) {
         p.text(v.message, zone::pad, zone::picture_y + 132, zone::width - 2 * zone::pad, 12, caps_text(colour::rec), juce::Justification::centredRight);
 
     if (sheet) {
-        const auto* e = in_hand;
-        if (!e || e->kind != ProjectEntry::Kind::Project) return;
-        std::array<Action, 9> list {};
-        unsigned n = actions(open_one, list, mpc, can_revert(s.dirty, s.project_path));
         CardSheet m;
-        m.chip = open_one ? "OPEN" : "PROJECT"; m.title = e->name;
-        if (open_one && s.dirty) { m.detail = "UNSAVED"; m.detail_colour = amber; }
-        else if (mpc && !app_profile().stock_projects) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; } // an .xpj as itself: no copy
-        for (unsigned k = 0; k < n; ++k) {
-            bool start = v.start == e->path;
-            switch (list[k]) {
-            case Load: // Autosave Off (issue 18): the open project's changes are left behind, so it asks once more
-                m.items[k] = card_item(Icon::Folder, "LOAD", confirm_load_in_sheet(s.dirty, s.ui.settings.autosave, s.project_path)
-                                       ? (s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "CHANGES LOST") : "");
-                break;
-            case Revert: m.items[k] = card_item(Icon::Undo, "REVERT", s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "TO SAVED"); break;
-            case LoadKit: m.items[k] = card_item(Icon::Pads, "LOAD KIT", "NO PATTERNS"); break;
-            case Save: m.items[k] = card_item(Icon::Save, "SAVE"); break;
-            case SaveAsNew: m.items[k] = card_item(Icon::File, "SAVE AS NEW"); break;
-            case Rename: m.items[k] = card_item(Icon::Keyboard, "RENAME"); break;
-            case Duplicate: m.items[k] = card_item(Icon::Copy, "DUPLICATE"); break;
-            case MoveTo: m.items[k] = card_item(Icon::ArrowRight, "MOVE TO FOLDER"); break;
-            case NewFolder: m.items[k] = card_item(Icon::Plus, "NEW FOLDER HERE"); break;
-            case OpenAtStart: m.items[k] = card_item(Icon::Flag, "OPEN AT START", start ? "ON" : "OFF", start); break;
-            case Delete: m.items[k] = card_item(Icon::Trash, "DELETE", s.ui.delete_armed && k == s.ui.sheet_row ? "PRESS AGAIN" : "", false, true); break;
-            }
-        }
-        m.count = n; m.current = s.ui.sheet_row % n;
-        card_sheet(p, m);
+        if (project_sheet(s, m)) card_sheet(p, m);
     }
 }
 
 ProjectStore::View view_of(Context& c) {
     ProjectStore::View v;
     if (c.store) c.store->view(v);
-    sort_view(v, c.ui.project_sort);
+    sort_projects(v, c.ui.settings.project_sort);
     c.ui.project_rows = uint16_t(project_rows(v.entries.size()));
     return v;
 }
 
-void close_sheet(Context& c) { c.ui.sheet_open = false; c.ui.delete_armed = false; }
+void close_sheet(Context& c) { c.ui.sheet_open = false; }
 
 void act(Context& c, Action action) {
-    if(c.save_pending){c.notice("Wait for saving to finish");return;}
     auto v = view_of(c);
     const auto* e = entry_at(v, c.ui.project_cursor);
     if (!e || e->kind != ProjectEntry::Kind::Project || !c.store) return;
-    bool open = e->path == c.project_path;
-    // Delete, REVERT and (Autosave Off, with changes) Load ask once more: the second press does it
-    bool twice = action == Delete || action == Revert || (action == Load && confirm_load_in_sheet(c.dirty, c.ui.settings.autosave, c.project_path));
-    if (!twice) c.ui.delete_armed = false;
-    else if (!c.ui.delete_armed) { c.ui.delete_armed = true; return; }
+    // Delete and REVERT: undo can't bring back what they take, so the Ask sheet first (D1-A, one confirm style); its B3
+    // does it (project_ask_yes). REVERT opens the file again, so it is asked as LOAD is, once no save of the project is
+    // on its way (shell/ask.h leave_saved()): its yes never opens a file that save may yet leave older.
+    if (action == Revert) {
+        HeldLeave leave;
+        leave.kind = UiState::Ask::RevertProject;
+        leave.asks = HeldLeave::Asks::Always;
+        leave.path = c.project_path;
+        leave.name = e->name;
+        leave_saved(c, leave);
+        return;
+    }
+    if (action == Delete) {
+        if (project_in_use(c, e->path)) { c.notice(ui::Icon::Ban, "In use"); return; } // its folders go with it (shell/delete_jobs.h)
+        c.load_asked = e->path;
+        std::snprintf(c.ui.ask_name.data(), c.ui.ask_name.size(), "%s", e->name.c_str());
+        ask(c, UiState::Ask::DeleteProject, same_on_card(e->path, c.project_path)); // 1: the open one
+        return;
+    }
     switch (action) {
-    case Load:
-        if (e->mpc()) c.notice("Opening " + e->name);
-        c.request_project_open(e->path);
+    case Load: {
+        // As NEW: loaded once the open project's file is written (task 8F: held, shell/ask.h leave_saved()). With changes
+        // it would lose (Autosave Off, or no file yet), late (a plug-in busy) or refused by the card: asked first, as
+        // Delete is, once no save of it is on its way; its yes loads without the changes.
+        HeldLeave leave;
+        leave.kind = UiState::Ask::LoadLoses;
+        leave.asks = HeldLeave::Asks::IfLost;
+        leave.path = e->path;
+        leave.name = e->name;
+        if (!leave_saved(c, leave)) return;
+        if (e->mpc()) c.notice(ui::Icon::Folder, "Opening " + notice_name(e->name));
+        c.store->load(e->path);
         break;
+    }
     case LoadKit: close_sheet(c); c.load_kit_file(e->path, e->name); return;
-    case Save: close_sheet(c);c.save_project(); return;
-    case SaveAsNew: close_sheet(c); c.open_project_save(true); return;
+    case Save: c.save_project_to(e->path); break;
+    case SaveAsNew: close_sheet(c); c.name_project(true); return;
     case Duplicate: c.store->duplicate(e->path); break;
     case NewFolder: c.store->new_folder(); break;
     case OpenAtStart: c.store->open_at_start(e->path); break;
-    case Revert: c.store->load(c.project_path); c.notice("Reverted to saved"); break; // switch_to() clears dirty
-    case Delete:
-        c.store->remove(e->path);
-        if (open) c.project_path.clear(); // still open, but no longer on the card
-        c.ui.delete_armed = false;
-        break;
+    case Revert: case Delete: break; // asked first, above
     case Rename: close_sheet(c); c.rename_project(e->path, e->name); return;
     case MoveTo: close_sheet(c); c.ui.move_open = true; c.ui.move_cursor = 0; return;
     }
@@ -310,7 +319,7 @@ void act(Context& c) {
     if (!e) return;
     bool open = e->path == c.project_path;
     std::array<Action, 9> list {};
-    unsigned n = actions(open, list, e->mpc() || c.project_folder == ":recovery", can_revert(c.dirty, c.project_path));
+    unsigned n = actions(open, list, e->mpc(), can_revert(c.dirty, c.project_path), project_list_folder(v.folder));
     act(c, list[c.ui.sheet_row % n]);
 }
 
@@ -353,31 +362,49 @@ void wheel(Context& c, int delta) {
         auto v = view_of(c);
         const auto* e = entry_at(v, c.ui.project_cursor);
         std::array<Action, 9> list {};
-        unsigned n = actions(e && e->path == c.project_path, list, e && (e->mpc() || c.project_folder == ":recovery"), can_revert(c.dirty, c.project_path));
+        unsigned n = actions(e && e->path == c.project_path, list, e && e->mpc(), can_revert(c.dirty, c.project_path), project_list_folder(v.folder));
         c.ui.sheet_row = uint8_t(std::clamp<int>(c.ui.sheet_row + delta, 0, int(n) - 1));
-        c.ui.delete_armed = false;
         return;
     }
     auto v = view_of(c);
     c.ui.project_cursor = uint16_t(std::clamp<int>(c.ui.project_cursor + delta, 0, std::max(int(project_rows(v.entries.size())) - 1, 0)));
 }
 
+void leave_recovery(Context& c){
+    c.ui.project_list=false;c.project_folder.clear();c.project_list_opened=false;
+    c.ui.project_cursor=0;c.project_row_path.clear();
+    if(c.store)c.store->list(c.project_folder);
+}
 void open_row(Context& c) {
     auto v = view_of(c);
+    if(c.project_folder==":recovery"){
+        if(on_card(c.ui.project_cursor)){leave_recovery(c);return;}
+        if(v.folder!=c.project_folder)return;
+        auto* item=entry_at(v,c.ui.project_cursor);
+        if(item && item->kind==ProjectEntry::Kind::Project)c.request_project_open(item->path);
+        else c.notice("No recovery here");
+        return;
+    }
     if (on_card(c.ui.project_cursor)) { if(c.ui.project_save_picker)c.project_save_choose_folder();else c.card_access(); return; }
     const auto* e = entry_at(v, c.ui.project_cursor);
     if (!e) return;
+    if(c.ui.project_save_picker && (e->list || e->kind!=ProjectEntry::Kind::Folder)){c.notice("Select a folder");return;}
+    if (e->list) { // STARRED, RECENT (issue 182)
+        c.project_list_from = c.project_folder;
+        c.project_folder = e->path;
+        c.ui.project_cursor = first_entry;
+        if (c.store) c.store->list(c.project_folder);
+        return;
+    }
     if (e->kind == ProjectEntry::Kind::Folder) {
         if (on_card_top(c.project_folder)) // Rhythmer/Projects and MPC-Sample/Projects are the list's own folders
             c.project_folder = card_folder_of(card_dir(v), v.root, card_dir(v) + c.project_folder.substr(std::strlen(card_folder)) + "/" + e->name);
         else c.project_folder = c.project_folder.empty() ? e->name : c.project_folder + "/" + e->name;
-        c.ui.project_cursor = first_entry; // on its first entry, not SD card access: a second Push must not lend the card
+        c.ui.project_cursor = uint16_t(first_row(c.project_folder)); // on its first entry, not SD card access: a second Push must not lend the card
         if (c.store) c.store->list(c.project_folder);
         return;
     }
-    if(c.ui.project_save_picker){c.notice("Choose a folder, then B3 USE FOLDER");return;}
-    if(c.ui.project_kit_only) {c.load_kit_file(e->path,e->name);return;}
-    c.ui.sheet_open = true; c.ui.sheet_row = 0; c.ui.delete_armed = false; // the likely job (Save or Load) is the first card
+    c.ui.sheet_open = true; c.ui.sheet_row = 0; // the likely job (Save or Load) is the first card
 }
 
 void soft(Context& c, int key);
@@ -390,16 +417,30 @@ void push(Context& c) {
 }
 
 void soft(Context& c, int key) {
-    if (!c.ui.project_list) { // SAVE, OPEN, NEW
-        if (key == 0) {if(c.ui.shift)c.open_project_save(true);else c.save_project();}
-        if (key == 1) open_list(c);
-        if (key == 2) {if(c.ui.shift){c.project_folder=":recovery";c.ui.project_list=true;c.ui.project_cursor=1;if(c.store)c.store->list(c.project_folder);}else c.ask_new_project();} // asks first, as the MPC does; the open one is saved first if it has a file
+    if(c.ui.project_save_picker) {
+        if(key==0)c.cancel_project_save();
+        else if(key==1 && c.store)c.store->new_folder_at(c.project_folder);
+        else if(key==2)c.project_save_choose_folder();
         return;
     }
-    if (c.ui.project_save_picker) {
-        if(key==0)c.cancel_project_save();
-        else if(key==1){ if(c.store&&!c.store->save_directory(c.project_folder).empty())c.store->new_folder_at(c.project_folder); else c.notice("Choose a writable SD folder"); }
-        else if(key==2)c.project_save_choose_folder();
+    if (!c.ui.project_list) { // SAVE, OPEN, NEW
+        if (key == 0 && !c.project_path.empty() && !c.recovered_project && !c.ui.shift) c.save_and_say(); // SAVE: to its file now (D5-A)
+        else if (key == 0) c.name_project(true); // SAVE AS: the Name sheet, then a file of its own
+        if (key == 1 && c.ui.shift) { // AUTOSAVE: on or off, kept in the settings (Settings::Autosave)
+            c.ui.shift_used = true;
+            c.change_setting(Settings::Autosave, 1);
+            c.notice(ui::Icon::Save, c.ui.settings.autosave ? "Autosave on" : "Autosave off");
+        } else if (key == 1) open_list(c);
+        if(key==2 && c.ui.shift){
+            c.ui.shift_used=true;c.project_folder=":recovery";c.ui.project_list=true;
+            c.ui.project_cursor=first_entry;c.project_row_path.clear();c.project_sheet_due=false;
+            if(c.store)c.store->list(c.project_folder);
+        }else if (key == 2) c.ask_new_project(); // asks first, as the MPC does; the open one is saved first if it has a file
+        return;
+    }
+    if(c.project_folder==":recovery"){
+        if(key==0)leave_recovery(c);
+        if(key==2)open_row(c);
         return;
     }
     if (c.ui.move_open) {
@@ -411,32 +452,43 @@ void soft(Context& c, int key) {
         if (key == 0) close_sheet(c);
         return;
     }
+    if (key == 2 && c.ui.shift && !app_profile().stock_projects) { // STAR (issue 182), as the sample browser's
+        c.ui.shift_used = true;
+        auto v = view_of(c);
+        const auto* e = entry_at(v, c.ui.project_cursor);
+        if (!e || e->kind != ProjectEntry::Kind::Project) c.notice(ui::Icon::Ban, "Projects only");
+        else if (c.store) c.store->star(e->path);
+        return;
+    }
     if (key == 2) { open_row(c); return; }
+    if (key == 1 && c.ui.shift) { c.ui.shift_used = true; c.open_find(); return; } // FIND (shell/project_find.cpp)
     if (key == 1) { // the other drive: the card, or the internal one (as Samples' B2), where it was left
         bool inside = on_internal(c.project_folder);
         c.project_places[inside ? 1 : 0] = {c.project_folder, c.ui.project_cursor, true};
         const auto& back = c.project_places[inside ? 0 : 1];
         c.project_folder = back.set ? back.folder : std::string(inside ? card_folder : internal_folder); // the card: its top
-        c.ui.project_cursor = back.set ? back.row : first_entry;
+        c.ui.project_cursor = uint16_t(back.set ? back.row : first_row(c.project_folder));
         c.project_row_path.clear();
         if (c.store) c.store->list(c.project_folder);
         return;
     }
     if (key != 0) return;
     if (project_folder_up(c)) return; // BACK: up a folder, or from the card's top back to the tiles
-    if(c.ui.project_kit_only){c.back();return;}
     c.ui.project_list = false;
 }
 } // namespace
 
 bool project_folder_up(Context& c) {
+    if(c.project_folder==":recovery"){leave_recovery(c);return true;}
     auto& f = c.project_folder;
-    if (f == ":recovery") {f.clear();c.ui.project_list=false;if(c.store)c.store->list(f);return true;}
     if (f == internal_folder || f == card_folder) return false;
     auto v = view_of(c);
     if (v.root.empty() && !on_internal(f)) return false;
     std::string up, from;
-    if (f.empty() || f == "MPC Sample") { // the list's top and the MPC Sample folder: up into the card's own folders
+    if (project_list_folder(f)) { // STARRED, RECENT: where it was opened from, on its row
+        up = c.project_list_from;
+        from = f;
+    } else if (f.empty() || f == "MPC Sample") { // the list's top and the MPC Sample folder: up into the card's own folders
         const std::string card = card_dir(v);
         auto dir = std::filesystem::path(f.empty() ? v.root : card + "/MPC-Sample/Projects");
         up = card_folder_of(card, "", dir.parent_path().string());
@@ -448,51 +500,131 @@ bool project_folder_up(Context& c) {
     }
     c.project_row_path = from; // on the folder it came out of
     f = up;
-    c.ui.project_cursor = first_entry; // until project_listed() finds the folder it came out of
+    c.ui.project_cursor = uint16_t(first_row(up)); // until project_listed() finds the folder it came out of
     if (c.store) c.store->list(f);
     return true;
 }
 
 void project_listed(Context& c) {
-    if (c.project_row_path.empty() || !c.store) return;
+    if (!c.store) return;
     auto v = view_of(c);
     if (v.folder != c.project_folder) return; // the folder asked for has not listed yet
+    if (const unsigned rows = project_rows(v.entries.size()); rows > first_entry && c.ui.project_cursor >= rows) c.ui.project_cursor = uint16_t(rows - 1);
+    if (c.project_row_path.empty()) return;
     for (size_t n = 0; n < v.entries.size(); ++n)
         if (v.entries[n].path == c.project_row_path || (v.entries[n].kind == ProjectEntry::Kind::Folder && v.entries[n].name == c.project_row_path)) {
             c.ui.project_cursor = uint16_t(first_entry + n);
+            if (c.project_sheet_due && c.ui.project_list && !c.ui.move_open) { c.ui.sheet_open = true; c.ui.sheet_row = 0; } // found by FIND: its jobs at once
             break;
         }
+    c.project_sheet_due = false;
     c.project_row_path.clear();
 }
 
-// Erase tapped on the list (shell/erase_copy.h): the project under the cursor's sheet open on DELETE, armed; tapped
-// again, deleted (as Push on DELETE twice). False on a folder, SD card access or the MPC's own file.
+// Erase tapped on the list (shell/erase_copy.h): the project under the cursor's sheet open on DELETE, and its question
+// (as Push on DELETE). False on a folder, SD card access or the MPC's own file.
 bool project_erase(Context& c) {
-    if (!c.ui.project_list || c.ui.move_open || c.ui.project_save_picker || c.project_folder == ":recovery") return false;
+    if(c.ui.project_save_picker||c.project_folder==":recovery")return false;
+    if (!c.ui.project_list || c.ui.move_open) return false;
     auto v = view_of(c);
     const auto* e = entry_at(v, c.ui.project_cursor);
-    if (!e || e->kind != ProjectEntry::Kind::Project || e->mpc()) return false;
+    if (!e || e->kind != ProjectEntry::Kind::Project) return false;
+    if (project_list_folder(v.folder) && !c.ui.sheet_open) { // issue 182: off the list, the file kept
+        if (c.store) c.store->unlist(v.folder, e->path);
+        c.notice(ui::Icon::Minus, "Off the list");
+        return true;
+    }
+    if (e->mpc()) return false;
     std::array<Action, 9> list {};
-    unsigned n = actions(e->path == c.project_path, list, e->mpc(), can_revert(c.dirty, c.project_path)), row = n;
+    unsigned n = actions(e->path == c.project_path, list, e->mpc(), can_revert(c.dirty, c.project_path), project_list_folder(v.folder)), row = n;
     for (unsigned k = 0; k < n; ++k) if (list[k] == Delete) row = k;
     if (row == n) return false;
-    if (!c.ui.sheet_open || c.ui.sheet_row != row) { c.ui.sheet_open = true; c.ui.sheet_row = uint8_t(row); c.ui.delete_armed = false; }
+    c.ui.sheet_open = true; c.ui.sheet_row = uint8_t(row); // CANCEL comes back to it
     act(c, Delete);
     return true;
 }
 
+// B3 on the Project list's questions (shell/ask.cpp): the project deleted, reverted to its file, or another loaded
+// with the open one's changes left behind.
+void project_ask_yes(Context& c, UiState::Ask kind) {
+    const std::string path = std::move(c.load_asked);
+    c.load_asked.clear();
+    if (path.empty() || !c.store) return;
+    if (kind == UiState::Ask::DeleteProject) {
+        if (project_in_use(c, path)) { c.notice(ui::Icon::Ban, "In use"); return; } // taken up since the question
+        c.store->remove(path);
+        if (same_on_card(path, c.project_path)) c.file_gone(); // still open, but no longer on the card
+    } else if (kind == UiState::Ask::RevertProject) {
+        c.store->load(path); // switch_to() clears dirty
+        c.notice(ui::Icon::Undo, "Reverted to saved");
+    } else if (kind == UiState::Ask::LoadLoses) {
+        if (path.size() > 4 && !path.compare(path.size() - 4, 4, ".xpj")) c.notice(ui::Icon::Folder, "Opening " + notice_name(c.ui.ask_name.data())); // the MPC's own
+        c.store->load(path);
+    } else return;
+    close_sheet(c);
+    c.store->list(c.project_folder);
+}
+
 // Shift + Erase on the list: the project under the cursor duplicated (DUPLICATE). False where there is none.
 bool project_copy(Context& c) {
-    if(c.save_pending){c.notice("Wait for saving to finish");return true;}
-    if (!c.ui.project_list || c.ui.move_open || c.ui.project_save_picker || c.project_folder == ":recovery") return false;
+    if(c.ui.project_save_picker||c.project_folder==":recovery")return false;
+    if (!c.ui.project_list || c.ui.move_open) return false;
     auto v = view_of(c);
     const auto* e = entry_at(v, c.ui.project_cursor);
     if (!e || e->kind != ProjectEntry::Kind::Project || e->mpc()) return false;
     act(c, Duplicate);
-    c.notice("Duplicated " + e->name);
+    c.notice(ui::Icon::Copy, notice_name(e->name));
     return true;
 }
 
 const PageSpec project_page {draw, play_pad, wheel, push, soft, wheel}; // Minus / Plus move the list
+
+
+ProjectStore::View sorted_projects(const Snapshot& s) {
+    auto v = s.projects;
+    sort_projects(v, s.ui.settings.project_sort);
+    return v;
+}
+
+bool project_sheet(const Snapshot& s, ui::CardSheet& m) {
+    using namespace ui;
+    const auto v = sorted_projects(s);
+    unsigned count = project_rows(v.entries.size()), cursor = std::min<unsigned>(s.ui.project_cursor, std::max(count, 1u) - 1);
+    const auto* e = entry_at(v, cursor);
+    if (!s.ui.sheet_open || !e || e->kind != ProjectEntry::Kind::Project) return false;
+    const bool open_one = e->path == s.project_path, mpc = e->mpc();
+    std::array<Action, 9> list {};
+    unsigned n = actions(open_one, list, mpc, can_revert(s.dirty, s.project_path), project_list_folder(v.folder));
+    m.chip = open_one ? "OPEN" : "PROJECT"; m.title = e->name;
+    if (open_one && s.dirty) { m.detail = "UNSAVED"; m.detail_colour = amber; }
+    else if (mpc && !app_profile().stock_projects) { m.detail = "OPENS AS A COPY"; m.detail_colour = colour::mid; } // an .xpj as itself: no copy
+    for (unsigned k = 0; k < n; ++k) {
+        bool start = v.start == e->path;
+        switch (list[k]) {
+        case Load:
+            m.items[k] = card_item(Icon::Folder, "LOAD", s.dirty ? "ASK FIRST" : "");
+            break;
+        case Revert: m.items[k] = card_item(Icon::Undo, "REVERT", "TO SAVED"); break;
+        case LoadKit: m.items[k] = card_item(Icon::Pads, "LOAD KIT", "NO CLIPS"); break;
+        case Save: m.items[k] = card_item(Icon::Save, "SAVE"); break;
+        case SaveAsNew: m.items[k] = card_item(Icon::File, "SAVE AS NEW"); break;
+        case Rename: m.items[k] = card_item(Icon::Keyboard, "RENAME"); break;
+        case Duplicate: m.items[k] = card_item(Icon::Copy, "DUPLICATE"); break;
+        case MoveTo: m.items[k] = card_item(Icon::ArrowRight, "MOVE TO FOLDER"); break;
+        case NewFolder: m.items[k] = card_item(Icon::Plus, "NEW FOLDER HERE"); break;
+        case OpenAtStart: m.items[k] = card_toggle(Icon::Flag, "OPEN AT START", start); break;
+        case Delete: m.items[k] = card_item(Icon::Trash, "DELETE", "", false, true); break;
+        }
+    }
+    m.count = n; m.current = s.ui.sheet_row % n;
+    return true;
+}
+
+std::vector<std::string> project_destinations(const Snapshot& s) {
+    const auto v = sorted_projects(s);
+    unsigned count = project_rows(v.entries.size()), cursor = std::min<unsigned>(s.ui.project_cursor, std::max(count, 1u) - 1);
+    const auto* e = entry_at(v, cursor);
+    return e ? destinations(v, e->path) : std::vector<std::string> {};
+}
 
 } // namespace rhythmer

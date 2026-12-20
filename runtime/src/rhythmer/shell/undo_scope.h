@@ -26,7 +26,7 @@ namespace rhythmer {
 class Context;
 
 struct UndoScope {
-    enum class Kind : uint8_t { None, Pad, Mix, Chain, Master, Sound, Song, Chop, Pattern, Tempo };
+    enum class Kind : uint8_t { None, Pad, Mix, Chain, Master, Sound, Song, Chop, Pattern, Tempo, NoteFx };
     Kind kind = Kind::None;
     uint8_t track = 0;
     uint16_t index = 0; // Pad: the kit pad (0..127); Chain: the chain's number; Pattern: the track's pattern
@@ -35,8 +35,9 @@ struct UndoScope {
     bool operator!=(const UndoScope& o) const { return !(*this == o); }
 };
 
-// What a card's value is part of; None for what is not kept (the click level, patterns' length, a page's cursor ...).
-// The note cards (Steps and Roll's length, velocity, chance; Step Edit's event length and velocity): the pattern.
+// What a card's value is part of; None for what is not kept (the click level, the project's swing, a page's cursor ...).
+// The note cards (Steps and Roll's length, velocity, chance; Step Edit's event length and velocity), the pattern's
+// length and Q, and an audio track's take (Stage's CLIP, FADES, WARP): the pattern.
 UndoScope binding_scope(const Project& project, const UiState& ui, const Binding& binding);
 // What a press of `button` (or a pad, `pad` true) changes on the page in view: Loop, Shift + Loop and
 // Shift + Chop the last kit pad on any page; else by page (Song the song, Mix and Sends the mix, the chain
@@ -46,13 +47,13 @@ UndoScope press_scope(const Project& project, const UiState& ui, SurfaceButton b
 // The selected track's pattern playing now.
 UndoScope pattern_scope(const Project& project, const UiState& ui);
 // The edit's name, shown on undo: "A01", "Mix", "T3 FX", "Bus A FX", "Master FX", "Knob FX", "T2 sound", "Song", "Chop",
-// "T1 P3", "Tempo".
+// "T1 P3", "Tempo", "T3 MIDI FX".
 std::string scope_name(const Project& project, const UiState& ui, const UndoScope& scope);
 // Freeze plan F2c: whether a change in `scope` changes what a frozen track's prints are made of: its sound, a kit pad,
-// a frozen pattern, its chain (Post FX prints) or a kit pad's effects. The mix, the master and the song stay live.
+// a frozen pattern (a deep freeze: any, as none plays live), its MIDI FX, its chain (Post FX prints) or a kit pad's effects. The mix, the master and the song stay live.
 bool print_covers(const std::array<TrackFreeze, track_count>& freeze, const UndoScope& scope);
-// What a card's value is part of for a freeze: binding_scope(), and the pattern's values no undo keeps (its length, Q,
-// swing), the track's speed, Stage's sound, a plug-in's values, the arp and chords, which a print holds too.
+// What a card's value is part of for a freeze: binding_scope(), and what no undo keeps that a print holds too: the
+// project's swing, Time Correct's, the track's speed, Stage's sound, a plug-in's values, the arp and chords.
 UndoScope freeze_scope(const Project& project, const UiState& ui, const Binding& binding);
 // The states a scope compares and restores (shell/history.h).
 MixState mix_of(const Project& project);
@@ -70,6 +71,7 @@ public:
 private:
     Context& c;
     std::unique_ptr<Edit> edit;
+    UndoScope scope;
     unsigned pushes = 0;
 };
 

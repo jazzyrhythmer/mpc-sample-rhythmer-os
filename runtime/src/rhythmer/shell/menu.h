@@ -52,7 +52,7 @@ inline const std::array<MenuPlace, 16>& menu_places() {
     static const std::array<MenuPlace, 16> places {{
         {"STAGE", "SAMPLE", 0, PageId::Stage}, {"BROWSER", "SAMPLE SELECT", 0, PageId::Samples},
         {"RECORD", "SAMPLE RECORD", 0, PageId::Record}, {"CHOP", "CHOP", 0, PageId::Chop},
-        {"SEQUENCE", "SEQ", 1, PageId::Scenes}, {"ROLL", "SEQ, B2", 1, PageId::Roll}, // SEQUENCES is wider than a tile's label at the text floor
+        {"SCENES", "SEQ", 1, PageId::Scenes}, {"ROLL", "SEQ, B2", 1, PageId::Roll},
         {"STEP EDIT", "SHIFT + SEQ", 1, PageId::StepEdit}, {"MOTION", "SEQ, B3", 1, PageId::Motion},
         {"MIXER", "PAD FX + KNOB FX", 2, PageId::Mixer}, {"", "", 2, PageId::Sends}, // pad 10: free since the mixer (step 6), never shown
         {"EFFECTS", "SHIFT + KNOB FX", 2, PageId::Rack}, {"LOOPER", "LOOP + 16 LEVELS", 2, PageId::Looper},
@@ -66,7 +66,7 @@ inline unsigned menu_tile_of(PageId page) {
     if (page == PageId::Patterns) return 4;                                                  // Sequences' second page
     if (page == PageId::ModPage) return 7;                                                   // Motion's next pages
     if (page == PageId::Bus || page == PageId::Master || page == PageId::PadFx) return 10;   // the other chains
-    if (page == PageId::Sounds || page == PageId::Plugins) return 1;                         // the other browsers
+    if (page == PageId::Sounds || page == PageId::Plugins || page == PageId::Modules) return 1; // the other browsers
     const auto& places = menu_places();
     for (unsigned n = 0; n < places.size(); ++n) if (places[n].page == page) return n;
     return 0;
@@ -97,7 +97,7 @@ inline unsigned menu_tile_turn(const UiState& ui, unsigned tile, int delta) {
 enum class MenuJob : uint8_t {
     None, SequenceCapture, SequenceName, SequenceFollowAll, SequenceLaunch, SequenceClear,
     PatternDouble, PatternHalf, PatternClear, TrackMove, TrackCopy, TrackClear, Looper, Freeze, ModAdd, Chords, ChordFile, Stems,
-    TrackName, TrackColour, SequenceColour, Flatten, Generate, TrackSetup,
+    TrackName, TrackColour, SequenceColour, Flatten, Generate, OpenMix, OpenArrange, OpenLane, OpenKeep, TrackSetup, SequenceToSong, SongCopyPart, SongMoveClip, RollTrig,
 };
 struct MenuItem {
     MenuJob job = MenuJob::None;
@@ -105,12 +105,12 @@ struct MenuItem {
     const char* key = ""; // its shortcut, shown under the name
     bool danger = false;
 };
-constexpr unsigned menu_here_max = 10;
+constexpr unsigned menu_here_max = 12;
 // The page's name on the MENU's header, "" for a page with nothing to list.
 inline const char* menu_page_name(PageId page) {
     switch (page) {
-    case PageId::Scenes: return "SEQUENCES";
-    case PageId::Patterns: return "PATTERNS";
+    case PageId::Scenes: return "SCENES";
+    case PageId::Patterns: return "CLIPS";
     case PageId::Roll: return "ROLL";
     case PageId::Motion: return "MOTION";
     case PageId::ModPage: return "MOD";
@@ -118,6 +118,7 @@ inline const char* menu_page_name(PageId page) {
     case PageId::Mixer: return "MIXER";
     case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: return "EFFECTS";
     case PageId::Stage: return "STAGE";
+    case PageId::Song: return "SONG";
     default: return "";
     }
 }
@@ -131,6 +132,7 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
     };
     switch (ui.page) {
     case PageId::Scenes:
+        if (!stock_song()) add(J::SequenceToSong, "INSERT INTO SONG", ""); // issue 129: in hand on Song, to place
         add(J::SequenceCapture, "CAPTURE", "SHIFT + B2");
         add(J::SequenceName, "NAME", "PUSH");
         add(J::SequenceColour, "COLOUR", "SHIFT + ENCODER"); // the colour sheet (shell/track_colours.h)
@@ -140,22 +142,30 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         add(J::SequenceClear, "CLEAR", "ERASE", true);
         break;
     case PageId::Patterns:
-        if (sequences_on(ui)) add(J::SequenceLaunch, "LAUNCH SEQUENCE", "PUSH"); // Sequences Off: none to launch
-        add(J::SequenceColour, "SEQUENCE COLOUR", "SHIFT + B1, K2");
+        if (sequences_on(ui)) add(J::SequenceLaunch, "LAUNCH SCENE", "PUSH"); // Sequences Off: none to launch
+        add(J::SequenceColour, "SCENE COLOUR", "SHIFT + B1, K2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
         add(J::Generate, "GEN", "SHIFT + B3");
-        add(J::PatternClear, "CLEAR PATTERN", "SEQ + ERASE + PAD", true);
+        add(J::PatternClear, "CLEAR CLIP", "SEQ + ERASE + PAD", true);
         break;
     case PageId::Roll: case PageId::Motion: case PageId::StepEdit:
+        if (ui.page == PageId::Roll && !stock_controls() && !stock_sequencer()) // K1-K3's other cards (the stock app has none)
+            add(J::RollTrig, ui.trig_cards ? "NOTE CARDS" : "TRIG CARDS", "ROLL, B2");
         add(J::PatternDouble, "DOUBLE", "SHIFT + PAD 3");
         add(J::PatternHalf, "HALF", "SHIFT + PAD 2");
         freeze();
-        add(J::PatternClear, "CLEAR PATTERN", "SEQ + ERASE + PAD", true);
+        add(J::PatternClear, "CLEAR CLIP", "SEQ + ERASE + PAD", true);
         break;
     case PageId::ModPage: // MOD and MACRO: the lane last turned onto the modulator or macro in hand
         add(J::ModAdd, "ADD TARGET", "SHIFT + B3");
+        break;
+    case PageId::Song: // issue 129: the part at the cursor in hand, to place again; issue 121: the clip there, to place elsewhere
+        if(!ui.song_export&&!ui.jam_sheet&&!stock_song())add(J::OpenArrange,"ARRANGE","7 SCENES");
+        if (!project.song.count || ui.song_export || ui.jam_sheet || stock_song()) break;
+        add(J::SongCopyPart, "COPY PART", "");
+        if (project.song.clip_at(ui.track % track_count, ui.song_cursor) >= 0) add(J::SongMoveClip, "MOVE CLIP", "");
         break;
     case PageId::Mixer: case PageId::Rack: case PageId::Bus: case PageId::Master: case PageId::PadFx: case PageId::Stage:
         if (ui.page == PageId::Stage && levels_keys(track).key[0] != LevelsKey::None) { // the pads as chords (shell/levels_keys.h), and their file
@@ -172,6 +182,9 @@ inline unsigned menu_here(const Project& project, const UiState& ui, std::array<
         }
         add(J::TrackMove, "MOVE TRACK", "PAD BANK + B2");
         add(J::TrackCopy, "COPY TRACK", "PAD BANK + B3");
+        if(ui.page==PageId::Mixer)add(J::OpenMix,"MIX SNAPSHOTS","16 SLOTS");
+        if(ui.page==PageId::Stage&&rhythmer_kit_track(project,track))add(J::OpenLane,"KIT LANE","ONE PAD");
+        if(ui.page==PageId::Stage&&track.engine==EngineKind::Sampler&&track.break_bars)add(J::OpenKeep,"KEEP PERF","BREAK");
         add(J::TrackSetup, "TRACK SETUP", "MENU, HERE");
         if (track.used()) add(J::TrackName, "NAME TRACK", "MIXER, SHIFT + PUSH");
         if (track.used()) add(J::TrackColour, "TRACK COLOUR", ""); // issue 69: only here (shell/track_colours.h)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/shell/mpc_project.h"
+#include "rhythmer/shell/mpc_signatures.h"
 #include "rhythmer/shell/mpc_effect_state.h"
 #include "rhythmer/shell/mpc_wav_slices.h"
 #include "rhythmer/engine/engine_info.h"
@@ -290,6 +291,17 @@ KeygroupTags layer_tags(const juce::var& layer, const std::string& data_folder) 
     return tags;
 }
 
+// The pads an instrument plays with it as an .xpm's SimultTarget1-4: MPC 3's simultPlayTargets value0-3, each an
+// absolute pad 1-128, or 0 for none (engine/keygroup.cpp keygroup_simult_targets()).
+void simult_tags(KeygroupTags& tags, const juce::var& instrument) {
+    const auto& simult = instrument["simultPlayTargets"];
+    if (!simult.isObject()) return;
+    for (int n = 0; n < 4; ++n) {
+        const auto key = "value" + std::to_string(n);
+        if (!simult[key.c_str()].isVoid()) tags["SimultTarget" + std::to_string(n + 1)] = std::to_string(integer(simult, key.c_str()));
+    }
+}
+
 // An instrument (a drum pad or a keygroup) as a program's <Instrument>, its layers' files in `data_folder`.
 KeygroupInstrument instrument_tags(const juce::var& instrument, int number_of, const std::string& data_folder) {
     const auto& synth = instrument["synthSection"];
@@ -329,6 +341,7 @@ KeygroupInstrument instrument_tags(const juce::var& instrument, int number_of, c
     t["FilterDecay"] = text(number(filter_env["Decay"], "value0"));
     t["FilterSustain"] = text(number(filter_env["Sustain"], "value0"));
     t["FilterRelease"] = text(number(filter_env["Release"], "value0"));
+    simult_tags(t, instrument);
     if (const auto* layers = instrument["layersv"].getArray())
         for (const auto& layer : *layers)
             if (names_file(layer)) made.layers.push_back(layer_tags(layer, data_folder));
@@ -632,7 +645,7 @@ std::map<std::string, KeygroupInstrument> mpc_project_pads(const std::vector<uin
         if (!instruments) continue;
         for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n) {
             const auto& instrument = instruments->getReference(n);
-            if (sounding_layers(instrument) < 2) continue;
+            if (!sounding_layers(instrument)) continue;
             pads[std::to_string(t) + "." + std::to_string(n + 1)] = instrument_tags(instrument, n + 1, data_folder);
         }
     }
@@ -1092,8 +1105,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         }
     }();
 
-    // The project's time signature: the first sequence's. Under BPM per pattern (sequence tempos) each other sequence
-    // with another one keeps it as its pattern's own (issue 93).
+    // The time signatures, each sequence's first (shell/mpc_signatures.h).
     auto signature_of = [&](const juce::var& sequence) -> int {
         const auto* signatures = sequence["timeSignatureTrack"]["timeSignatures"].getArray();
         if (!signatures || signatures->isEmpty()) return -1;
@@ -1103,13 +1115,9 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             if (time_signatures[n].beats == beats && time_signatures[n].unit == unit) return int(n);
         return -1;
     };
-    if (!sequences.empty()) {
-        if (int first = signature_of(*sequences.begin()->second); first >= 0) project.signature = uint8_t(first);
-        if (project.seq_tempo)
-            for (const auto& [n, sequence] : sequences)
-                if (int own = signature_of(*sequence); own >= 0 && own != int(project.signature) && n < pattern_count)
-                    project.pattern_signature[n] = uint8_t(own + 1);
-    }
+    std::map<unsigned, int> signatures;
+    for (const auto& [n, sequence] : sequences) signatures[n] = signature_of(*sequence);
+    take_signatures(project, patterns, signatures, stock_steps);
 
     // The stock app's Song (Purist): the first song's steps as they are, a sequence not in the file too (it plays as
     // an empty one); Purist lays them out itself (model/stock_song.h).

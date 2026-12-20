@@ -15,6 +15,7 @@
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/erase_copy.h"
 #include "rhythmer/shell/features.h"
+#include "rhythmer/shell/key_marks.h"
 #include "rhythmer/shell/mixer_channels.h"
 #include "rhythmer/shell/new_track.h"
 #include <cmath>
@@ -41,6 +42,16 @@ void segments(Paint& p, float x, float y, float w, float h, float fill, juce::Co
         const float sy = y + h - float(n + 1) * (seg + space) + space;
         p.fill(x, sy, w, seg, n < lit ? c : colour::line);
     }
+}
+
+// Issue 112: 6 dB marks beside a meter, from `x` on: a short one each 6 dB under 0 dB, its top edge (meter_fraction).
+void meter_marks(Paint& p, float x, float y, float h, float w) {
+    for (unsigned n = 0; n <= 8; ++n) p.fill(x, y + h * float(n) / 8 - (n == 8 ? 1.0f : 0.0f), w, 1, n ? colour::dim : colour::text);
+}
+// And where a track's or a submix's fader is at 0 dB, beside it: level 100 of 127 (engine/engine_host.cpp level_gain).
+// Past it the fader goes up to +4 dB.
+void unity_mark(Paint& p, ChannelKind kind, float x, float y, float h, float w) {
+    if (kind == ChannelKind::Track || kind == ChannelKind::Submix) p.fill(x, y + h * (1 - 100 / 127.0f), w, 1, colour::text);
 }
 
 // A level's fader: the groove and the cap where the level sits (0..1 of its travel).
@@ -76,7 +87,7 @@ Channel channel_of(const Snapshot& s, unsigned n) {
     case ChannelKind::Track: {
         const auto& t = s.project.tracks[n];
         ch.number = juce::String(n + 1); ch.name = track_title(t); ch.colour = track_colour(n); ch.used = t.used();
-        ch.level = t.mix.level / 127.0f; ch.mute = t.mix.mute; ch.solo = t.mix.solo; ch.pan = t.mix.pan;
+        ch.level = t.mix.level / 127.0f; ch.mute = s.track_muted(n); ch.solo = t.mix.solo; ch.pan = t.mix.pan;
         break;
     }
     case ChannelKind::Submix: {
@@ -111,19 +122,23 @@ Channel channel_of(const Snapshot& s, unsigned n) {
 // The knobs' shades on the channel's colour (pages/common.h channel_shade).
 juce::Colour shade(const Channel& ch, unsigned knob) { return channel_shade(ch.n, knob); }
 
-// A neighbour: its number on its colour, its stereo meter and where its level sits.
+// A neighbour: its number on its colour (one the screen's edge crosses shows none: never a cut number), its stereo
+// meter and where its level sits.
 void strip(Paint& p, const Snapshot& s, const Channel& ch, float x) {
     p.fill(x, top, strip_w, bottom - top, colour::panel, 3);
     p.fill(x, top, strip_w, 2, ch.used ? ch.colour : colour::line, 1);
     auto style = plain(ch.used ? ch.colour : colour::dim, type::body, Weight::Bold);
-    p.text(ch.number, x, top + 2, strip_w, head_h - 2, p.fit(ch.number, style, strip_w - 2, type::floor), juce::Justification::centred);
+    if (x >= 0 && x + strip_w <= zone::width)
+        p.text(ch.number, x, top + 2, strip_w, head_h - 2, p.fit(ch.number, style, strip_w - 2, type::floor), juce::Justification::centred);
     if (!ch.used) return;
     const auto& m = s.strips[ch.n];
     const float my = top + head_h + 4, mh = bottom - my - 4;
+    meter_marks(p, x + 1.5f, my, mh, 2.5f);
     segments(p, x + 5, my, 4, mh, ch.mute ? 0 : meter_fraction(m.left), ch.colour);
     segments(p, x + 10, my, 4, mh, ch.mute ? 0 : meter_fraction(m.right), ch.colour);
     const float at = my + mh * (1 - std::clamp(ch.level, 0.0f, 1.0f));
     p.fill(x + 17, my, 1, mh, colour::line);
+    unity_mark(p, ch.kind, x + 19, my, mh, 3);
     p.fill(x + 15, at - 1.5f, 6, 3, colour::text, 1);
 }
 
@@ -147,11 +162,13 @@ void lane(Paint& p, const Snapshot& s, const Channel& ch, float x, float w, bool
     }
     const auto& m = s.strips[ch.n];
     const float my = top + head_h + 4, mh = bottom - my - 16, mw = w >= 20 ? 4.0f : 3.0f;
+    meter_marks(p, x + 0.5f, my, mh, 2);
     segments(p, x + 3, my, mw, mh, ch.mute ? 0 : meter_fraction(m.left), ch.colour);
     segments(p, x + 4 + mw, my, mw, mh, ch.mute ? 0 : meter_fraction(m.right), ch.colour);
     // The fader at the right edge, or where the card has it on a wider strip (the second row in Basic, a slide).
     const float fx = x + std::min(w - 4, 19.0f), at = my + mh * (1 - std::clamp(ch.level, 0.0f, 1.0f));
     p.fill(fx, my, 1, mh, colour::line);
+    unity_mark(p, ch.kind, fx + 2, my, mh, 2);
     p.fill(fx - 2.5f, at - 1.5f, 6, 3, colour::text, 1);
     auto pill = [&](const char* letter, float y, juce::Colour c) {
         const float pw = std::min(w - 4, 14.0f);
@@ -441,8 +458,10 @@ void card(Paint& p, const Snapshot& s, const Channel& ch) {
     }
     const auto& m = s.strips[ch.n];
     const float my = top + head_h + 5, mh = bottom - my - 10;
+    meter_marks(p, card_x + 1, my, mh, 2);
     segments(p, card_x + 4, my, 4, mh, ch.mute ? 0 : meter_fraction(m.left), ch.colour);
     segments(p, card_x + 9, my, 4, mh, ch.mute ? 0 : meter_fraction(m.right), ch.colour);
+    unity_mark(p, ch.kind, card_x + 24, my, mh, 4);
     fader(p, card_x + 19, my, mh, ch.level, ch.colour);
     if (channel_sends(ch.kind)) { // pan: a short line under them, the dot where it points
         const float py = bottom - 3, px0 = card_x + 4, pw = 22;
@@ -504,13 +523,14 @@ void draw(Paint& p, const Snapshot& s) {
     h.right.push_back(row);
     static const char* const groups[] {"EQ LOW", "EQ MID", "EQ HIGH"};
     const unsigned block = mixer_block_of(s.ui, ch.kind);
-    const bool sends = channel_sends(ch.kind), fx = !basic && channel_fx(ch.kind);
-    // B1: SENDS, again FX (a bus or the master FX alone); B2 EQ, again the next bands; B3 COMP.
-    const char* b1 = block == block_fx || (!sends && fx) ? "FX" : sends ? "SENDS" : basic ? "" : "INPUT";
+    const bool sends = channel_sends(ch.kind), two = !basic && channel_two_pages(ch.kind);
+    // B1: SENDS (the input INPUT), again FX (a bus or the master FX alone); B2 EQ, again the next bands; B3 COMP.
+    const char* b1 = block == block_fx || (!basic && !two) ? "FX" : sends ? "SENDS" : basic ? "" : "INPUT";
+    if (ch.kind == ChannelKind::Input && block == block_fx) h.right.push_back(label(s.project.input_wet ? "REC WET" : "REC DRY", colour::mid)); // whether takes have it
     SoftKeys keys {{b1, basic ? "" : block == block_eq ? groups[s.ui.mixer_eq_group % 3] : "EQ", basic || !channel_comp(ch.kind) ? "" : "COMP"},
                    basic && !sends ? -1 : block == block_fx || block == block_input ? 0 : int(block), own};
-    if (!basic) { keys.dots[1] = 3; keys.dot_at[1] = uint8_t(s.ui.mixer_eq_group % 3); }
-    if (sends && fx) { keys.dots[0] = 2; keys.dot_at[0] = uint8_t(block == block_fx ? 1 : 0); }
+    if (!basic) { keys.dots[1] = 3; keys.dot_at[1] = uint8_t(block == block_eq ? s.ui.mixer_eq_group % 3 : no_dot); }
+    if (two) { keys.dots[0] = 2; keys.dot_at[0] = uint8_t(block == block_fx ? 1 : block == block_sends || block == block_input ? 0 : no_dot); }
     frame(p, s, keys, h);
     const float f = mixer_card_shown(s.ui, s.now);
     if (f <= 0) { strips_view(p, s); return; } // as it opens, and Minus held: every channel a strip
@@ -567,7 +587,7 @@ void push(Context& c) {
     c.apply(strip_card(n, part, strip), strip_get(strip, part) ? 0 : 1);
 }
 
-// B1 SENDS (again: FX, the chain; a bus or the master FX alone), B2 EQ (again: the next three bands), B3 COMP; a key
+// B1 SENDS, the input INPUT (again: FX, the chain; a bus or the master FX alone), B2 EQ (again: the next three bands), B3 COMP; a key
 // the channel in hand has no block for does nothing. A key pressed puts SENDS and COMP back on their first row.
 void soft(Context& c, int key) {
     const auto kind = channel_kind(mixer_strip(c.ui));
@@ -582,7 +602,7 @@ void soft(Context& c, int key) {
     const unsigned k = unsigned(key) % 3;
     if (k == 2 && !channel_comp(kind)) return;
     const unsigned now = mixer_block_of(c.ui, kind);
-    if (k == 0 && channel_sends(kind) && (now == block_sends || now == block_fx)) c.ui.mixer_b1 = c.ui.mixer_b1 ? 0 : 1;
+    if (k == 0 && channel_two_pages(kind) && (now == block_sends || now == block_input || now == block_fx)) c.ui.mixer_b1 = c.ui.mixer_b1 ? 0 : 1;
     if (k == 1 && now == block_eq) c.ui.mixer_eq_group = uint8_t((c.ui.mixer_eq_group + 1) % 3);
     c.ui.mixer_block = uint8_t(k);
     c.ui.mixer_row = 0;
@@ -595,15 +615,9 @@ void nudge(Context& c, int way) {
     const unsigned n = mixer_strip(c.ui);
     switch (mixer_block_of(c.ui, channel_kind(n))) {
     case block_eq: c.ui.mixer_eq_group = uint8_t(std::clamp(int(c.ui.mixer_eq_group % 3) + way, 0, 2)); break;
-    case block_fx: {
-        const int chain = channel_chain(n);
-        if (chain < 0) break;
-        const auto& fx = c.project.chain(unsigned(chain));
-        const unsigned at = UiState::cursor_of(unsigned(chain)), last = std::min<unsigned>(fx.count(), fx.size - 1);
-        c.ui.fx_cursor[at] = uint8_t(std::clamp(int(std::min<unsigned>(c.ui.fx_cursor[at], last)) + way, 0, int(last)));
-        c.ui.fx_row[at] = 0;
+    case block_fx: // the effect before or after, as on every door to a chain (shell/bindings.h fx_door_step)
+        if (const int chain = channel_chain(n); chain >= 0) fx_door_step(c.ui, c.project.chain(unsigned(chain)), unsigned(chain), way);
         break;
-    }
     default: c.ui.mixer_row = way > 0 ? 1 : 0; break;
     }
 }

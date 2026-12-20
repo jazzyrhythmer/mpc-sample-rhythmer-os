@@ -152,6 +152,13 @@ struct AppProfile {
     // another size are not shown.
     uint16_t plugin_page_rows = 218;
     uint16_t plugin_strip_rows = 144;
+    // Stage's MIDI FX page (shell/note_fx_view.h), after CHORD on B2. Off on Ableton Move (fit_profile(),
+    // shell/device_places.h) and for an app without it: passed over, and nothing of it drawn. A project's MIDI FX play
+    // all the same.
+    bool midi_fx = true;
+    // Sample Record on a plug-in, keygroup or MIDI track records the input and makes a clip of the notes heard in it
+    // (shell/note_take.cpp). Off on Ableton Move (fit_profile()) and for the stock app's Record (stock_record): PRINT.
+    bool record_notes = true;
 };
 
 
@@ -176,6 +183,12 @@ inline bool stock_pad_fx() { return app_profile().stock_pad_fx; }
 inline bool stock_knob_fx() { return app_profile().stock_knob_fx; }
 inline bool stock_fader() { return app_profile().stock_fader; }
 inline bool stock_midi_config() { return app_profile().stock_midi_config; }
+// Notices in the stock app's words (shell/notice.h): the app's pages show them as the stock app's pop-ups, and read
+// some of them ("16 Levels: ", "Saved as ", "Count-In on"). Rhythmer's own are a glyph and one to three words.
+inline bool stock_notices() { return stock_controls() || stock_sequencer() || stock_sample_mode() || stock_levels() || stock_browser() || stock_song(); }
+// A pad's and the kit's level worded as the stock app prints them, VOLUME; Rhythmer's cards say LEVEL as the mixer,
+// zones, layers and clips do ((b) step 7, shell/controls_rules.h).
+inline bool stock_volume_word() { return stock_sample_mode() || stock_controls(); }
 
 // An .xpj open as itself under stock_projects: SAVE writes into it, nothing else does.
 inline bool stock_project_path(const std::string& path) {
@@ -185,6 +198,18 @@ inline bool stock_project_path(const std::string& path) {
 // Saved by hand only, never in the background or on the way out: Settings' Autosave Off (issue 18), or an .xpj open
 // as itself, which only SAVE writes into.
 inline bool saves_by_hand(bool autosave, const std::string& path) { return !autosave || stock_project_path(path) || app_profile().stock_projects; }
+
+// NEW, or LOAD of another project: the open project is saved to its file first, unless it saves by hand or has no
+// file yet.
+inline bool saves_before_leaving(bool autosave, bool dirty, const std::string& path) { return dirty && !path.empty() && !saves_by_hand(autosave, path); }
+// NEW, or LOAD of another project: the open project's changes are lost (it saves by hand, or it has no file yet). LOAD
+// says CHANGES LOST and asks once more.
+inline bool leaving_loses_changes(bool autosave, bool dirty, const std::string& path) { return dirty && (path.empty() || saves_by_hand(autosave, path)); }
+
+// D1-A, one confirmation rule: Rhythmer asks only before a loss undo can't bring back (a file, a project's changes,
+// Looper audio, settings); an erase or change undo restores acts at once, its notice showing the undo keys. The stock
+// profile asks before them as the stock app does.
+inline bool asks_before_undoable() { return app_profile().stock_controls || app_profile().stock_sequencer; }
 
 inline bool page_hidden(PageId page) {
     const auto hidden = app_profile().page_hidden;

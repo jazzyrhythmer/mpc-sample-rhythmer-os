@@ -45,7 +45,8 @@ void draw(Paint& p, const Snapshot& s) {
         h.left.push_back(pill(Icon::Folder, juce::String::fromUTF8(preset_folder_name(inside).c_str()) + dot + juce::String(held), c));
     }
     if (for_instrument(s)) h.right.push_back(tag_of(s, s.ui.track));
-    frame(p, s, {{"BACK", for_instrument(s)?"PLUG-INS":"", rows.empty()?"":"LOAD"}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h);
+    const bool folder = !rows.empty() && rows[std::min<size_t>(s.ui.presets_cursor, rows.size()-1)].folder;
+    frame(p, s, {{"BACK", for_instrument(s)?"PLUG-INS":"", rows.empty()?"":folder?"OPEN":"LOAD"}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}, h);
     if (rows.empty()) {
         icon(p, v.finding ? Icon::Clock : Icon::Layers, zone::width / 2.0f - 14, zone::picture_y + 40, 28, colour::dim, 1.4f);
         p.text(v.finding ? "LOOKING" : "NONE", 0, zone::picture_y + 76, zone::width, 14, caps_text(colour::dim), juce::Justification::centred);
@@ -90,7 +91,7 @@ void push(Context& c) { c.push_plugin_preset(); }
 
 void soft(Context& c, int key) {
     if (key == 0) c.back_plugin_presets();
-    if (key == 1 && (c.ui.presets_back == PageId::Edit || c.ui.presets_back == PageId::Stage)) {
+    if (key == 1 && c.track().engine == EngineKind::Plugin && c.track().plugin == c.ui.presets_entry) {
         if(c.ui.recording || c.host_recording()) {c.notice("Finish recording first");return;}
         if(!c.frozen_edit(c.ui.track))c.open_plugin_picker(UiState::PluginTarget::Instrument);
     }

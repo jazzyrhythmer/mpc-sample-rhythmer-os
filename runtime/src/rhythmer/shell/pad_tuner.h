@@ -5,8 +5,8 @@
 #include <cmath>
 #include <cstdlib>
 
-// The TUNE page's tuner: the note a hit of a kit pad plays, from its sample's found note and cents
-// (SampleRef::root, SampleRef::cents) with the pad's Pitch and Fine over them, and the Fine that puts it in tune
+// The TUNE page's tuner: the note a hit of a kit pad plays, from the found note and cents of its sample
+// (SampleRef::root, SampleRef::cents) or of the part of it the pad plays (PadSound::note), with the pad's Pitch and Fine over them, and the Fine that puts it in tune
 // (Shift + B1 TUNE).
 namespace rhythmer {
 
@@ -18,8 +18,23 @@ struct PadTuning {
     int cents = 0;       // -50 .. 50 off it
 };
 
-inline PadTuning pad_tuning(const SampleRef& ref, const PadSound& pad) {
+// A file read onto its slot: the note found in it and its cents, together (a root without its cents is no note to the
+// tuner). One not read yet (a long file's comes after it plays) keeps its cents unread, so both are taken then.
+inline void keep_note(SampleRef& ref, int8_t root, int8_t cents) {
+    ref.root = root;
+    ref.cents = root == root_unread ? cents_unread : cents;
+}
+
+// The note and cents of what a pad plays: its part's once found (PadSound::note), else its sample's.
+struct HeardNote { int8_t root, cents; };
+inline HeardNote pad_note_of(const SampleRef& ref, const PadSound& pad) {
+    if (pad.part(ref.frames) && pad.part_noted() && pad.note.root != root_unread) return {pad.note.root, pad.note.cents};
+    return {ref.root, ref.cents};
+}
+
+inline PadTuning pad_tuning(const SampleRef& sample, const PadSound& pad) {
     PadTuning out;
+    const HeardNote ref = pad_note_of(sample, pad);
     if (ref.root < 0 || ref.root > 11 || ref.cents == cents_unread) return out;
     const int total = ref.cents + pad.fine + 100 * pad.pitch; // cents over the found note
     const int near = int(std::lround(total / 100.0));

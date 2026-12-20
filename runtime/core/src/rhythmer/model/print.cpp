@@ -3,6 +3,7 @@
 #include "rhythmer/model/print.h"
 #include "rhythmer/model/project_file.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -33,7 +34,7 @@ void print_project(Project& project, PatternBank& bank, unsigned track, unsigned
     auto& kept = bank.at[t][p];
     kept.punches.clear();      // punches stay live
     kept.follow = PatternFollow {}; // the pattern plays on
-    kept.motion.erase(std::remove_if(kept.motion.begin(), kept.motion.end(), [](const MotionPoint& m) { return is_mix_lane(m.param) || is_strip_lane(m.param); }),
+    kept.motion.erase(std::remove_if(kept.motion.begin(), kept.motion.end(), [](const MotionPoint& m) { return is_mix_lane(m.param) || is_late_lane(m.param); }),
                       kept.motion.end());
 
     // The project as new, with only what one track's sound hears of it.
@@ -68,12 +69,13 @@ void print_project(Project& project, PatternBank& bank, unsigned track, unsigned
     for (unsigned e = 0; e < max_plugins; ++e) {
         bool used = tr.engine == EngineKind::Plugin && tr.plugin == e;
         for (const auto& s : tr.fx.slots) used |= s.kind == plugin_effect_kind && unsigned(s.params[0]) == e;
+        for (const auto& s : tr.note_fx.slots) used |= s.kind == NoteFxKind::Plugin && unsigned(s.params[0]) == e;
         if (used) out->plugins[e] = project.plugins[e];
     }
     for (unsigned m = 0; m < modulator_count; ++m) { // only targets on the track's own sound
         Modulator mod = project.modulators[m];
         for (auto& target : mod.targets)
-            if (target.used() && (target.track != t || is_mix_lane(target.param) || is_strip_lane(target.param))) target = ModTarget {};
+            if (target.used() && (target.track != t || is_mix_lane(target.param) || is_late_lane(target.param))) target = ModTarget {};
         if (mod.target_count()) out->modulators[m] = mod;
     }
     project = *out;
@@ -99,6 +101,19 @@ uint64_t print_hash(const Project& project, const PatternBank& bank, const std::
     uint64_t h = 0xcbf29ce484222325ull;
     for (uint8_t b : bytes) { h ^= b; h *= 0x100000001b3ull; }
     return h;
+}
+
+uint64_t print_sound_hash(const Project& project, const PatternBank& bank, const std::array<std::vector<uint8_t>, max_plugins>& states,
+                          PrintTap tap, PrintTail tail, unsigned rate, const std::array<uint64_t, sample_slots>& sounds) {
+    auto heard = std::make_unique<Project>(project);
+    for (unsigned n = 0; n < sample_slots; ++n) {
+        const auto& ref = project.samples[n];
+        if (!ref.used() || ref.instrument()) continue;
+        if (!sounds[n]) return 0;
+        std::snprintf(heard->samples.edit(n).path, sizeof(SampleRef::path), "%016llx", static_cast<unsigned long long>(sounds[n]));
+    }
+    const uint64_t h = print_hash(*heard, bank, states, tap, tail, rate);
+    return h ? h : 1;
 }
 
 std::string prints_folder(const std::string& project_path) {

@@ -22,15 +22,17 @@
 //   Sample 1.4 read it from VST2 Plugins), or an Open MPC folder
 //   (open-mpc.github.io: plugin-meta.xml beside a VST2 .so); either has its
 //   Q-Link pages in Plugin Skins/Q-Links.json;
-// - a VST2 library (.so) on its own.
+// - a VST2 library (.so) on its own;
+// - a device's own kind (plugin/plugin_kinds.h: Ableton Move's Schwung modules), where the device registers one.
 //
 // Only builds for this MPC can load: aarch64 Linux, or a 32-bit ARM (armv7)
 // VST2 through the bridge (plugin/vst2_bridge_instance.h). Others are listed
 // with the reason, so a Windows or Mac download says why it does nothing.
 namespace rhythmer {
 
-enum class PluginFormat : uint8_t { Vst3, Vst2, Vst2Arm32, Clap, Lv2 };
-const char* format_tag(PluginFormat format); // "VST3", "VST2", "ARMV7", "CLAP", "LV2"
+// Device: a device's own kind (plugin/plugin_kinds.h: Ableton Move's Schwung modules), PluginFile::kind its tag.
+enum class PluginFormat : uint8_t { Vst3, Vst2, Vst2Arm32, Clap, Lv2, Device };
+const char* format_tag(PluginFormat format); // "VST3", "VST2", "ARMV7", "CLAP", "LV2", the device kind's own
 
 struct PluginFile {
     int gen_program=-1;
@@ -43,6 +45,9 @@ struct PluginFile {
     std::string library;       // the shared library inside (absolute), empty when there is none for this MPC
     std::string why;           // why it cannot load here ("Windows and Mac builds only"); empty when it can
     int8_t instrument = -1;    // 1 instrument, 0 effect, -1 not known until it is opened once
+    int8_t note_fx = -1;       // 1 it says it is a MIDI FX, 0 not, -1 not known until it is opened once
+    bool marked = false;       // a row of the MIDI FX list that is there by hand (plugin/note_fx_files.h)
+    bool stopped = false;      // it stopped Rhythmer as a list opened it (plugin/plugin_index.h): only a pick opens it
     // The rate it runs at whatever it is opened at, 0 none: an MPC plug-in folder, written to MPC OS's 44.1 kHz
     // (plugin/rate_bridge.h converts it to the device's)
     unsigned fixed_rate = 0;
@@ -54,6 +59,14 @@ struct PluginFile {
     // A drum machine's voices (plugin/drum_map.h), read from its library; empty for any other plug-in. A PLUGIN track
     // given one plays its pads as Drums.
     std::vector<DrumVoice> drums;
+    std::string kind;          // PluginFormat::Device: the kind's tag (plugin/plugin_kinds.h)
+    // Get more (plugin/plugin_kinds.h PluginKind::more): the row ending a device's own folder that opens its catalog
+    // for the slot's kind (pages/modules_page.cpp); `path` that folder, `folder` set so nothing opens it as a plug-in,
+    // `why` "Needs a card" without one.
+    bool more = false;
+    // ...and with it, Ellic Studio's plug-in list (store/store.h) in place of a device's catalog: the last row of the
+    // Plugins folder itself (PluginRack::offer_store()); `path` that folder.
+    bool store = false;
     bool loadable() const { return !folder && why.empty(); }
     bool several() const { return plugins > 1 && id == 0; }
 };
@@ -64,7 +77,8 @@ struct PluginFile {
 std::vector<PluginFile> list_plugins(const std::string& folder, bool zips = true);
 // Release downloads copied in as they came: each .zip in `folder` unzipped beside it (into a folder named as
 // the zip when its entries do not share one top folder; Mac `__MACOSX` and `._` files left out), and the zip
-// deleted once every entry is out. One that will not open or write stays. Run on the rack's thread before a
+// deleted once every entry is out. A companion screen's folder (a screen.json) goes to Rhythmer/Plugin Screens, and a
+// zip laid out as the card is (Plugins and Plugin Screens at its top) has each put in its place. One that will not open or write stays. Run on the rack's thread before a
 // listing, and on the web page's thread after an upload (web/web_app.h): one call at a time. Returns the
 // names of the folders it put in place.
 std::vector<std::string> unzip_plugins(const std::string& folder);

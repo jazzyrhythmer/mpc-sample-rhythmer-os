@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "rhythmer/shell/performance_tools.h"
+#include "rhythmer/shell/loop_sheet.h"
 #include "rhythmer/model/limits.h"
 #include "rhythmer/model/print.h"
 #include "rhythmer/model/project.h"
@@ -9,6 +11,8 @@
 #include "rhythmer/shell/chop.h"
 #include "rhythmer/shell/name_entry.h"
 #include "rhythmer/shell/settings.h"
+#include "rhythmer/shell/slices_to_pads.h"
+#include "rhythmer/ui/icon.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -29,7 +33,7 @@ enum class PageId : uint8_t { Stage, Keys, Sounds, Edit, Roll, Motion, Patterns,
                             Looper,                            // the four loops (Loop + 16 Levels; docs/LOOPER.md)
                             Plugins,                           // the plug-in picker: the card's Plugins folder (docs/RHYTHMER.md)
                             PluginPresets,                     // PRESETS: a plug-in's programs (docs/RHYTHMER.md)
-                            LayersPage,                        // roadmap P3: a kit pad's four layers
+                            LayersPage,                        // roadmap P3: a kit pad's layers
                             ModPage,                           // roadmap P4: modulators and macros (MOTION again on Motion)
                             Print,                             // freeze plan F2c: the PRINT sheet (Sample Record on a plug-in or MIDI track)
                             TrackActions,                      // visible track instrument/type management
@@ -37,7 +41,11 @@ enum class PageId : uint8_t { Stage, Keys, Sounds, Edit, Roll, Motion, Patterns,
                             AutoSample,                        // the AUTO SAMPLE sheet: Resample (Shift + Pad 11) on a plug-in track
                             Stems,                             // the STEMS sheet: Shift + B3 on a kit pad's TRIM (shell/stems_jobs.cpp)
                             Mixer,                             // the mixer (docs/MIXER_PLAN.md): Pad FX + Knob FX
+                            Overview,                          // the Set Overview: a folder's projects on 32 pads, each keeping its pad (shell/set_overview.h)
+                            Workflow,                          // the patterns' workflow settings in one list (shell/workflow.h)
                             UsbDevice,                         // SYSTEM, DEVICES, Push: the USB audio device on the port (USB host)
+                            Modules,                           // GET MORE: Schwung's catalog for the picker's slot (pages/modules_page.cpp)
+                            Network,                           // SYSTEM, NETWORK, Push: the USB Ethernet adapter's address and the web page's PIN
                             Count };
 
 // Takeover (shell/takeover.h): a pot or the fader drives its value once it has
@@ -62,6 +70,7 @@ struct CardView {
     bool connected = false, ejected = false, locked = false;
     CardNote note = CardNote::None;
     uint64_t returns = 0;
+    bool was_lent = false; // the computer has had it since it left (card_follow())
 };
 
 // Song's Export, what B2 makes (UiState::export_kind), in the wheel's order.
@@ -81,8 +90,8 @@ struct BrowseTrim {
     bool fresh = false;          // the slot was taken for the sheet: it is freed again unless the file goes onto a pad
     uint32_t start = 0, end = 0; // frames (44.1 kHz); end 0: the file's end
     uint8_t focus = 0;           // 0 START, 1 END: the handle the zoom is on and the wheel moves
-    uint8_t zoom = 0;            // Shift + K2 / K3: 0..100 as on Trim (shell/zoom_view.h)
-    bool own_zoom = false;       // a zoom set by Shift + K2 / K3; else about 120 ms round the handle
+    uint8_t zoom = 0;            // Shift + K1 / K2: 0..100 as on Trim (shell/zoom_view.h)
+    bool own_zoom = false;       // a zoom set by Shift + K1 / K2; else about 120 ms round the handle
     ZoomView view;               // the view kept while an own zoom is set
     uint32_t opened_at = 0;      // ms: the sheet's rise
     uint32_t heard_at = 0;       // ms the kept part plays once, a moved end gone still (0: none due)
@@ -126,6 +135,7 @@ struct UiState {
     uint8_t repeat_track = 0;    // the track it went down on
     uint32_t repeat_down = 0;
     bool exit_open = false, recording = false;
+    bool exit_asked = false; // the Exit sheet came from a device's question (Ableton Move's power key): "Shut down?"
     // A project loading (Context::send_reload): the audio thread parked while it is built, then its samples read.
     // The Loading sheet covers the screen and owns the controls (main volume still turns) until both are done.
     bool loading = false;
@@ -143,6 +153,8 @@ struct UiState {
     uint16_t loading_bar = 0;                   // the bar, 0..1000: it never goes back
     bool exit_off = false;         // the Exit sheet's POWER OFF chosen: saving, then the MPC turns off
     bool exit_saved = false;       // and the project is on the card: the sheet says so for a second first
+    bool exit_unsaved = false;     // the save it asked for refused by the card (task 8F): Rhythmer stayed; POWER OFF and
+                                   // MPC APP now leave without saving, the sheet saying so as with Autosave Off
     // The wheel's highlight on screens that offer their keys as choices (shell/key_pick.h): the power sheet's
     // key (B1 STAY when it opens), a question's (B1 CANCEL when asked), Project's tiles (B1 SAVE).
     uint8_t exit_pick = 0, ask_pick = 0, project_pick = 0;
@@ -174,7 +186,8 @@ struct UiState {
     // (Push: its fraction); B1 tapped on Step Edit turns Preview on or off (the step's notes heard as the wheel moves).
     bool bpm_held = false, bpm_used = false, step_preview = false;
     uint32_t bpm_down = 0;
-    bool tempo_locked = false;     // MIDI Config's MIDI sync in on MIDI Clock and a clock's tempo heard: it leads, a change by hand is refused
+    bool tempo_locked = false;
+    bool tempo_swing = false;      // Ableton Move's Tempo opened by Shift + Step 7: the swing on its wheel (rhythmer/move/)     // MIDI Config's MIDI sync in on MIDI Clock and a clock's tempo heard: it leads, a change by hand is refused
     // Time Correct (Shift + Pad 14): shift in ticks and swing for the notes moved, and the keys chosen.
     int16_t tc_shift = 0;
     uint8_t tc_swing = 50;
@@ -215,14 +228,47 @@ struct UiState {
     std::array<uint16_t, 8> recent {}; // recently loaded sounds of the track's engine, newest first
     uint8_t recent_count = 0;
     uint8_t steps_bar = 0;
+    // Loop Mode (Ableton Move's Loop, rhythmer/move/): the pattern's bars on the step buttons, one picked
+    // (shell/bar_jobs.h); the Play page's steps are that bar's.
+    bool loop_mode = false;
+    uint8_t loop_bar = 0;
+    // 16 Pitches (Ableton Move's Shift + Step 8, rhythmer/move/): on a kit, pads 16-31 play the last pad up the
+    // project's key from its root, the sample counting as its own note, `pitches_octave` octaves up or down;
+    // pads 0-15 stay the kit (a device with 32 pads).
+    bool pitches = false;
+    int8_t pitches_octave = 0;
+    // A device's track buttons (Ableton Move's four): the bank of four tracks they pick from, and Session's grid
+    // over it, eight patterns a page (shell/session_grid.h).
+    uint8_t track_bank = 0, session_page = 0;
+    // The sixteen tracks over the page (the track overlay, pages/track_grid.cpp), for a device's track buttons:
+    // Held while one is held (Ableton Move's peek, the steps picking), Latched by Shift + Note/Session until again.
+    enum class TracksShown : uint8_t { None, Held, Latched };
+    TracksShown tracks_shown = TracksShown::None;
+    // The pads in view moved (Ableton Move's Shift + Plus / Minus, rhythmer/move/): a note track's pads `pad_shift`
+    // notes of the key up or down (semitones on Chromatic); a kit's 32 pads `kit_rows` rows of four past its bank's
+    // first pad (0-3; the bank itself is the kit's). Neither is kept with the project.
+    int8_t pad_shift = 0;
+    uint8_t kit_rows = 0;
     int16_t step_cursor = 0, held_step = -1;
+    // A step held on a page with no steps of its own (a device's step buttons): its cards are its locks, or with
+    // `held_trig` its notes' TRIG (ratchet, ramp, condition), until it is let go.
+    bool held_trig = false;
+    // `held_step` held by a device's own step button (step_button(), Ableton Move's), not Step Edit's pads: only that
+    // step locks and shows its cards off Step Edit. Never set on the MPC.
+    bool held_step_button = false;
+    // A card shown in full (a device's touch knobs, Shift + a knob touched): 0-2, the Shift row's 3-5; -1 none.
+    // Its handle (START, END, a slice's cut) is the one in focus, closed in on (shell/zoom_view.h).
+    int8_t card_fine = -1;
     int16_t spare_step = -1; // Step Edit: the caret past the last step, where a step makes the pattern longer (shell/spare_bar.h)
     // Settings > SEQ > Follow (shell/step_edit.cpp seq_follow): the bar (Page) or step (Step) the caret last went to; -1 none.
     int16_t follow_step = -1;
     uint8_t step_event = 0;                   // Step Edit: which of the cursor step's events (shell/step_edit.h)
     // Step Edit (round 2, step-edit2 C, step entry): what a pad writes at the caret (step_cursor): its length in
     // steps of Q, its velocity (0: as played) and chance; the pads held for this step, and whether they wrote.
-    bool chain_building = false;              // Seq held: a pad tapped after the first adds to the chain (seq-sheet2 B)
+    // Seq held (D7-A): the pattern pad held leads a chain (pads tapped while it is held join it); the sequence pad held
+    // first with Shift (Seq + pad on Sequences: without), whose chain the sequences tapped meanwhile join; -1 none.
+    bool chain_building = false;
+    int8_t sequence_held = -1;
     uint8_t entry_length = 1, entry_velocity = 0, entry_chance = 100;
     // The note a step entry wrote last (track, pattern, tick, key): Step Edit's NOTE cards edit it until the caret is
     // moved by hand (shell/step_edit.h written_note); tick -1 none.
@@ -238,11 +284,17 @@ struct UiState {
     std::array<unsigned,track_count> break_feedback_seen{};
     uint8_t acid_gen_page=0,break_perf_page=0;bool break_load_b=false,break_pending_b=false;
     uint8_t chord_gen_page = 0;
+    PerfControls perf;
     uint8_t gen8_mode = 0; // 0 GEN8, 1 original VARY, 2 BREAK                 // Steps' VARY sheet (Push): how far thinner, busier, humanised go, percent
     // The fader (shell/fader.cpp): where it sits (-1 until it moves)
     // and whether it has met the value it drives (takeover), when it last moved (its card shows a moment).
     Pot fader;
     uint32_t fader_moved_at = 0;
+    // The Move's Volume knob (move/move_jobs.cpp; the MPC's is a pot with its own marks): when it last turned or was
+    // let go (ms, 0 never), and whether it is touched. The Move shows the main meter while it is touched and a
+    // moment after (move_screens/overlays.cpp).
+    uint32_t volume_shown_at = 0;
+    bool volume_touched = false;
     uint8_t fader_cursor = 0; // the stock app's Fader page (app_profile stock_fader): the row under the cursor (Push picks it)
     uint8_t midi_cursor = 0;                  // MIDI Config: the row under the cursor (shell/midi_config_rows.h)
     // The stock app's MIDI Config (app_profile stock_midi_config): Push took the row under the cursor (its value blue, the
@@ -272,6 +324,8 @@ struct UiState {
     // What the loops and MIDI tracks need of the inputs (InputRoute::need_line, need_mic, need_usb): a source on the ADC
     // side they did not get is IN USE (InputRoute::adc_taken).
     uint8_t adc_needs = 0;
+    LoopClaim loop_claim;                             // who else wants the ADC, as Context::record_tick() last saw it
+    std::array<uint32_t, loop_tracks> loop_busy_at {}; // when a loop last waited for or wrote a take (0 never)
     // Roadmap P4, Song's Export: what B2 makes, the wheel's pick (export_kinds): a mixdown as 32-bit float, 24-bit or
     // 16-bit (both dithered), the stems, a MIDI file, an MPC 3 project or an Ableton Live Set.
     uint8_t export_kind = 0;
@@ -280,6 +334,7 @@ struct UiState {
     bool sheet_open = false;  // a sheet behind Push: Roll's note, a chain's device, a project's file
     uint8_t sheet_row = 0;
     uint8_t to_pads_bank = 0; // Chop's TO PADS: the bank the slices start in (PAD BANK on its sheet, shell/slices_to_pads.h)
+    ToPadsHold to_pads_hold;  // Chop's B3: a tap lays the slices, held it opens TO PADS' sheet (shell/slices_to_pads.h)
     // Samples' LOAD KIT sheet (Push on a KIT, or a bank file of several banks, over a kit track,
     // shell/project_jobs.cpp): the kit read, how many pads each of its banks fills, and which of its banks goes into
     // each bank of the track (-1 none). `save`: the SAVE BANK sheet instead (Shift + Sample Select): `pads` the
@@ -289,6 +344,8 @@ struct UiState {
         std::array<uint8_t, sampler_banks> pads {};
         std::array<int8_t, sampler_banks> into {-1, -1, -1, -1, -1, -1, -1, -1};
         bool save = false;
+        // B2 SEND FX (issue 109): `effects`, the buses and submixes the kit's pads use come with it; `carries`, it has any.
+        bool carries = false, effects = true;
         uint8_t picked() const { uint8_t bits = 0; for (unsigned b = 0; b < sampler_banks; ++b) if (into[b] >= 0) bits |= uint8_t(1u << b); return bits; }
     };
     KitSheet kit_sheet;
@@ -323,6 +380,19 @@ struct UiState {
     uint8_t roll_marked = 0, roll_mark_track = 0;
     uint16_t roll_mark_pattern = 0;
     bool roll_marking = false;
+    // The pad whose press on Roll wrote a note (roll_wrote), -1 none: Shift with the pad still held selects its notes
+    // and takes that note back out (issue 110).
+    int8_t roll_pad_wrote = -1;
+    bool roll_arm_told = false; // "Arm to write" said since Roll opened (roll_play)
+    RollMark roll_wrote {};
+    // SELECT on Roll (a double Shift tap): the encoder walks while the marks stay, Push marks or unmarks the note in
+    // focus; a Shift tap leaves it. The first tap of a double tap clears the marks: they are kept here to come back.
+    bool roll_select = false;
+    bool roll_tap_armed = false;
+    uint32_t roll_tap_at = 0;
+    std::array<RollMark, roll_marks_max> roll_saved {};
+    uint8_t roll_saved_marked = 0, roll_saved_track = 0;
+    uint16_t roll_saved_pattern = 0;
     // Loop tapped on Roll, Steps or Step Edit (shell/note_jobs.h): the track's pattern plays only these ticks while
     // the editor stays open on it.
     bool edit_loop = false;
@@ -330,7 +400,7 @@ struct UiState {
     uint32_t edit_loop_from = 0, edit_loop_ticks = 0;
     bool map_open = false;    // the page map over Edit
     uint8_t map_cursor = 0;
-    int8_t pattern_held = -1; // Patterns: a pattern held (its number), so the next pad copies it there
+    int8_t pattern_held = -1; // Patterns: a pattern held (its number), so the next pad copies it there (Seq held: chains it)
     // The bank of patterns the pads and the grids show, A-H (Seq held + Pad Bank steps it). It follows the selected
     // track's pattern (the one playing, else the one that will) whenever that changes: bank_seen is the last seen.
     uint8_t pattern_bank = 0;
@@ -350,6 +420,11 @@ struct UiState {
     // on empty time waiting for the tap that sets its end (-1 none).
     bool song_all = false;
     int16_t song_loop_in = -1;
+    // In hand on Song while `copying` is Bars (issue 129, Context::song_section): its name, empty for a loop range or a
+    // part with no marker, and its bars, as the header shows them.
+    // With `moving` too (issue 121, MOVE CLIP): the clip that starts at bar `copy_from` of `copy_track`, where it still is.
+    char song_hand[12] {};
+    uint16_t song_hand_bars = 0;
     std::array<uint64_t, 2> song_used {}; // the selected track's patterns that hold notes, a bit each (K2's list, refreshed on Song)
     // Jam capture (model/jam_log.h): the bars of the run being logged and whether one is (Song's foot), the jams
     // kept; JAMS (Song's Shift + B1): open, the jam picked (its index, oldest first), its bars, the part FROM-TO
@@ -368,6 +443,10 @@ struct UiState {
     // Per chain: the slot (or + ADD) and parameter row; the pad chains share the last entry (cursor_of()).
     std::array<uint8_t, mix_chain_count + 1> fx_cursor {}, fx_row {};
     static unsigned cursor_of(unsigned chain) { return chain < mix_chain_count ? chain : mix_chain_count; } // the pads' chains share the last
+    std::array<uint8_t, track_count> note_fx_cursor {};        // per track: the MIDI FX slot in hand, or the + after the last
+    // MIDI FX (shell/note_fx_view.h): the effect in hand's full page is open (Push on it). Its sheet and its picker are
+    // sheet_open and picker_open, as a chain's.
+    bool note_fx_panel = false;
     bool picker_open = false, picker_items = false;           // the effect picker; focus on its effects column
     uint8_t picker_family = 0, picker_item = 0;
     bool picker_replaces = false;                              // Change on a device, not + ADD
@@ -382,14 +461,28 @@ struct UiState {
     int stock_vst_param(unsigned fx, unsigned k) const;
     // Plug-ins (docs/RHYTHMER.md): the picker's cursor and rows (copied in by the shell), what Push loads into (a
     // PLUGIN track's instrument, or a chain's slot), the plug-in in focus as the page shows it, and each entry's row.
-    enum class PluginTarget : uint8_t { Instrument, Effect };
+    enum class PluginTarget : uint8_t { Instrument, Effect, NoteFx };
     uint16_t plugins_cursor = 0, plugins_count = 0;
     bool plugin_replace = false; // REPLACE was pressed on "Replace <plug-in>?": choose_plugin goes ahead
     bool scene_capture = false;  // Scenes' Shift + B2 CAPTURE: the next pad picks the scene the playing patterns go to
     PluginTarget plugin_target = PluginTarget::Instrument;
-    uint8_t plugin_chain = 0, plugin_slot = 0;  // Effect: where it goes
+    uint8_t plugin_chain = 0, plugin_slot = 0;  // Effect: where it goes; NoteFx: the slot of the track in hand
+    uint8_t plugin_track = 0;                   // the track in hand as the list opened,
+    bool plugin_adds = false;                   // and whether that slot was free (plugin_place_there())
     PageId plugin_back = PageId::Stage;          // where a load goes, and an effect's B1 (CANCEL) at the top
     PageId plugin_from = PageId::Stage;          // the page it opened over: an instrument's B1 (CANCEL) at the top
+    // GET MORE (pages/modules_page.cpp, shell/module_jobs.cpp): the catalog opened from the picker's Get more row,
+    // Schwung's or Ellic Studio's plug-in list (`modules_source`), for its slot's kind (shell/module_list.h: 0 synths,
+    // 1 audio FX, 2 MIDI FX): the list's group open (a place in module_groups() from 1, 0 the top), the row in hand and
+    // how many there are, the module opened on it (Push) and how far down its words are, and the sheet saying the MPC
+    // can't reach the internet over it (`modules_trying` 1 while TRY AGAIN checks, 2 once it found none again).
+    static constexpr uint8_t modules_schwung = 0, modules_store = 1;
+    uint8_t modules_source = modules_schwung, modules_group = 0;
+    uint8_t modules_kind = 0;
+    uint16_t modules_cursor = 0, modules_count = 0;
+    bool modules_open = false, modules_offline = false;
+    uint16_t modules_scroll = 0;
+    uint8_t modules_trying = 0;
     PluginPanel plugin_panel;
     std::array<uint16_t,max_plugins> plugin_design_page {};
     std::array<uint8_t,max_plugins> plugin_design_half {};
@@ -400,14 +493,20 @@ struct UiState {
     // A plug-in just picked onto the track from Stage: EDIT while it opens, then its own screen (PANEL) once it says
     // it draws one (Context::plugins_tick); no_plugin when none is awaited.
     uint8_t plugin_screen_due = no_plugin;
-    // A plug-in's own screen (shell/screen_view.h): an effect slot's full page open on a chain page (Push on it).
+    // A plug-in's own screen (shell/screen_view.h): an effect slot's full page open on a chain page (Push on it);
+    // `fx_panel_device` when it was entered from the Device View (the Move's push on the effect), where leaving it goes.
     bool fx_panel = false;
+    bool fx_panel_device = false;
     DrumVoices drum_voices; // the selected track's Drums pads: its drum plug-in's voices (Keys, the pad lights)
     // Issue 99: the colours the selected track's plug-in gave its 16 pads (pads(), pad 1 first, 0xRRGGBB, 0 dark),
     // read each tick; plugin_pads_on while it lights them itself.
     std::array<uint32_t, 16> plugin_pads {};
     bool plugin_pads_on = false;
     // PRESETS: the entry whose programs it lists, the row under the cursor, and where B1 goes back to.
+    // A pending Stage or remote turn is a flat program index. Browser rows
+    // can be folders, and can belong to another plug-in on the same track.
+    uint8_t pending_entry = no_plugin;
+    uint16_t pending_program = 0;
     uint8_t presets_entry = no_plugin;
     uint16_t presets_cursor = 0;
     uint16_t presets_rows_count = 0; // rows in the current folder, not all plug-in programs
@@ -416,13 +515,13 @@ struct UiState {
     uint16_t files_cursor = 0;  // Samples, the browser: the row under the cursor
     uint16_t files_count = 0;   // rows in the folder listed, copied in by the shell
     uint8_t files_drive = 0;    // B2: 0 the card, 1 the internal drive (Drive in sample_library.h)
-    bool files_audio = false;   // the row under the cursor is an audio file (K2 / K3 trim it), copied in by the shell
+    bool files_audio = false;   // the row under the cursor is an audio file (K2 raises its trim sheet), copied in by the shell
     BrowseTrim browse;          // and its trim sheet
     uint8_t trim_zoom = 0;      // Trim: 0 the whole sample .. 100 a few hundred frames (shell/zoom_view.h)
     ZoomView trim_view;         // and the view it keeps
     uint8_t pad_layer = 0;      // Layers (roadmap P3): the layer in hand, 0-3
     uint16_t zone = 0;          // Stage's ZONES (round 3 "instrument C"): the instrument's zone in hand; the key played picks it
-    int8_t layer_load = -1;     // Samples opened by Layers' LOAD: the layer Push loads onto (1-3); -1 the pad
+    int8_t layer_load = -1;     // Samples opened by Layers' LOAD: the layer Push loads onto (1-7); -1 the pad
     uint8_t trim_focus = 0;     // and where it closes in: 0 the start, 1 the end, 2 the loop point (Shift + K1-K3)
     bool sample_held = false;   // Sample held: a pad picks a kit pad without playing it (as on the MPC)
     bool sample_used = false;   // a pad was picked meanwhile, so letting go opens no page
@@ -467,6 +566,14 @@ struct UiState {
     // Sample Record (parity phase 6; Input Config itself is in settings.input).
     int16_t rec_slot = -1, rec_pad = -1; // where the take in progress will land (a kit pad, 0..127)
     uint8_t rec_track = 0;               // on that track
+    // Record to notes (shell/note_take.cpp): 0 none, 1 a take waits or runs, 2 its notes being found, 3 written, or only faint ones heard; its track.
+    uint8_t note_state = 0, note_track = 0, note_clip = 0; // and the clip they go into
+    bool note_recalled = false; // Audio Recall's, not a take: there is no take to draw while its notes are found
+    uint8_t note_knobs = 0; // Record's K1 to K3 there: 0 the input's, 1 NOTES (Shift + B1), 2 after a take SENSITIVITY, PLAY, BENDS
+    // LIVE: the input plays the track; its key now (-1 none), cents off it, the last keys.
+    bool live = false;
+    int8_t live_key = -1, live_off = 0;
+    std::array<int8_t, 8> live_last {-1, -1, -1, -1, -1, -1, -1, -1};
     // Pads tapped during the take: each cuts it there and gets the part from there on.
     static constexpr unsigned rec_chop_capacity = 15;
     std::array<uint8_t, rec_chop_capacity> rec_chop_pad {};
@@ -487,6 +594,15 @@ struct UiState {
     bool render_resume = false;          // Resample stopped what was playing: Play it again afterwards
     bool song_export = false;            // Song, B1: Cancel, Audio mixdown, New pattern
     bool project_save_picker = false, project_save_as = false;
+    // FIND in the project list (issue 94; shell/project_find.h), over it as the Name sheet (NameTarget::ProjectFind):
+    // how many projects hold the text, the one in hand and the first in
+    // view (Context::find_rows has the rows).
+    struct ProjectFind {
+        static constexpr unsigned shown = 5;
+        bool reading = false; // the card's folders are being read
+        uint16_t count = 0, cursor = 0, first = 0;
+    };
+    ProjectFind find;
     bool project_list = false;    // Project: the list behind OPEN (else SAVE, OPEN and NEW as tiles)
     bool project_top = false;     // stock_projects, an app's own Load list: the internal drive's top (Demos, Kits, User)
     // The mixer (docs/MIXER_PLAN.md): the block the card shows and K1-K3 turn (0 SENDS, 1 EQ, 2 COMP), and the EQ's
@@ -509,7 +625,15 @@ struct UiState {
     uint8_t mod_view = 0, mod_index = 0, mod_target = 0, macro_index = 0, macro_target = 0;
     uint8_t patterns_cards = 0; // Patterns' cards: 0 the pattern's, 1 SCENE (Shift + B1), 2 FOLLOW (Shift + B2)
     uint8_t step_cards = 0;     // Step Edit's B1 (shell/step_lane.h StepCards): NOTE, LOCK, TRIG, SOUND (kit, keygroup), EUCLID (kit or Drums lane)
-    bool step_pads = false;     // Step Edit's Shift + B1 PADS: false PLAY (entry at the caret), true STEPS (the bar's steps)
+    // Step Edit's Shift + B1 PADS, kept for each track as it was left there (D8-A): off PLAY (entry at the caret), on
+    // STEPS (the bar's steps); a bit a track.
+    uint16_t step_pads_on = 0;
+    static_assert(track_count <= 16, "a bit a track");
+    bool step_pads() const { return step_pads_on >> (track % track_count) & 1u; }
+    void set_step_pads(bool on) {
+        const uint16_t bit = uint16_t(1u << (track % track_count));
+        step_pads_on = on ? uint16_t(step_pads_on | bit) : uint16_t(step_pads_on & ~bit);
+    }
     // Step SOUND's sounds on the pads (Step Edit, SAMPLE SELECT with a step held or on the SOUND cards;
     // shell/step_sounds.h): the step (-1 closed) of track `sounds_for`, the track whose pads show and their bank, and
     // B2 SLICES: the step's sample's slices on the pads instead.
@@ -518,9 +642,7 @@ struct UiState {
     bool sounds_slices = false;
     int16_t learn_lane = -1;
     uint8_t learn_track = 0;
-    uint16_t project_cursor = 0;  // Project: row under the cursor (0 is SD card access at the top)
-    bool delete_armed = false;    // the file sheet's Delete asks once more
-    uint8_t project_sort = 0;     // 0 newest first, 1 by name
+    uint16_t project_cursor = 0;  // Project: row under the cursor (0 is SD card access at the top; K2 SORT: Settings::project_sort)
     int8_t chord_pad = -1;        // Chord: the pad played last
     uint8_t sampler_row = 0;      // Envelope and Cloud: their second row
     // Capture (Shift + Seq Record; round 2, capture C, no page): the pattern the last bars went into and when,
@@ -560,6 +682,7 @@ struct UiState {
     uint8_t settings_wait_value = 0;
     uint8_t settings_door = 0;                // Settings: the door in hand (pages/settings_page.cpp)
     bool settings_in = false;                 // and behind it: its rows
+    bool console = false;                     // a game controller drives Rhythmer (rhythmer/console/): CONTROL in MIDI's door
     bool settings_look = false;               // SCREEN's Palette or Font row: its cards over the rows, the look turned live
     uint8_t settings_look_before = 0;         // the palette or face to go back to on BACK
     uint8_t system_view = 0;                  // System (round 2): 0 how the machine is doing, 1 the credits (B3 again)
@@ -577,16 +700,21 @@ struct UiState {
     // Tracks), one key's notes onto another key (a synth's play pages, Roll,
     // Step Edit), or one step onto another (Steps). Armed, then the source,
     // then the target (shell/erase_copy.h).
-    enum class Copying : uint8_t { Off, Pads, Patterns, Tracks, Keys, Steps, Notes, Scenes, Bars }; // Notes: Roll's marked notes, Push pastes; Scenes: Sequences' pads; Bars: Song's loop range (issue 60), Push pastes
+    enum class Copying : uint8_t { Off, Pads, Patterns, Tracks, Keys, Steps, Notes, Scenes, Bars }; // Notes: Roll's marked notes, Push pastes; Scenes: Sequences' pads; Bars: a section in hand on Song (a loop range, a part, a sequence: issues 60, 129), Push places it
     Copying copying = Copying::Off;
     int16_t copy_from = -1;   // the kit pad, pattern, track, key, step or sequence picked first, -1 until then
     uint8_t copy_track = 0;   // Patterns and kit pads: the track the pattern or pad is copied from
-    bool moving = false;      // Tracks: a move (B2 MOVE: the two trade places) instead of a copy (shell/track_swap.h)
+    bool moving = false;      // Tracks: a move (B2 MOVE: the two trade places) instead of a copy (shell/track_swap.h); Bars: MOVE CLIP (issue 121)
     void stop_copying() { copying = Copying::Off; copy_from = -1; moving = false; }
     // A question over the page that B1 (Cancel) or B3 (Do it) answers, as the
     // MPC asks before erasing: Erase + pad on Step Edit (`ask_target` the
     // key), Erase + pot on Motion (the lane, bindings.h). shell/ask.cpp.
-    enum class Ask : uint8_t { None, ProjectChanges, OverwriteProject, RecoverProject, EraseKeyEvents, EraseLane, ResetSettings, NewProject, TakeCardBack, ClearLoop, LooperOff, ClearPattern, ErasePunches, ClearTrack, InstallUpdate, Unfreeze, BreakLength, DeleteFile, ReplacePlugin, CaptureScene, EnableFullSends, Rechop, MissingSamples, Flatten, OverwriteMixdown, LoadProject }; // CaptureScene (shell/scene_jobs.cpp): CAPTURE onto a column with notes; target the column // ReplacePlugin (shell/plugin_jobs.cpp): a picked plug-in over one in use; target the picker's row, `ask_name` the old plug-in's name // DeleteFile (shell/delete_jobs.h): Erase in a browser; target what it is (DeleteWhat), `ask_name` its name // Unfreeze (freeze plan F2c): an edit of a frozen track; target the track // InstallUpdate: newer release on the card (shell/update.h); ClearLoop: target the loop; ClearPattern (Seq held + Erase + pad): target the pattern; ClearTrack (Pad Bank held + Erase + pad): target the track // NewProject (phase 10): target 0 nothing unsaved, 1 saved first, 2 lost; TakeCardBack (10b): the computer still holds the card
+    enum class Ask : uint8_t { None, ProjectChanges, OverwriteProject, RecoverProject, BreakLength, CaptureScene, EnableFullSends, EraseKeyEvents, EraseLane, ResetSettings, NewProject, TakeCardBack, ClearLoop, LooperOff, ClearPattern, ErasePunches, ClearTrack, InstallUpdate, Unfreeze, DeleteFile, ReplacePlugin, Rechop, MissingSamples, Flatten, OverwriteMixdown, LoadProject, DeleteProject, RevertProject, LoadLoses, ReplaceProject, RemoveModule }; // DeleteProject, RevertProject, LoadLoses (the Project list's DELETE, REVERT, and LOAD while the open project's changes would be lost; Context::load_asked the file, `ask_name` its name, LoadLoses' target 2 never saved, 3 stays as last saved): B1 CANCEL, B3 the verb (project_ask_yes) // LoadProject (app_profile stock_projects): the stock app's "Load project" question, Context::load_asked the file; B1 No, B3 Yes // OverwriteMixdown (app_profile stock_song): Export > Mixdown onto a file there already, `ask_name` the name; B1 No (back to the name), B3 Yes // Flatten (app_profile stock_sample_mode): the stock app's Resample Pad, Shift + B3 on Sample mode; target the tail in seconds (0-20, the wheel and Minus / Plus), B1 CANCEL, B3 DO IT (Context::flatten_pad) // MissingSamples (stock_projects): a Load's samples not found, target how many, `ask_name` the first; B1 ABORT, B3 RESOLVE (ProjectStore::settle_missing) // Rechop (issue 24, Context::chop_change): Chop's slices renumbered under slice hits; target how many hits // ReplacePlugin (shell/plugin_jobs.cpp): a picked plug-in over one in use; target the picker's row, `ask_name` the old plug-in's name // DeleteFile (shell/delete_jobs.h): Erase in a browser; target what it is (DeleteWhat), `ask_name` its name // Unfreeze (freeze plan F2c): an edit of a frozen track; target the track // InstallUpdate: newer release on the card (shell/update.h), target 1 asked again after a late or refused save: INSTALL then installs without saving (left as last saved; the stock profile's temp project not written again); ClearLoop: target the loop; ClearPattern (Seq held + Erase + pad): target the pattern; ClearTrack (Pad Bank held + Erase + pad): target the track // NewProject (phase 10): target 0 nothing unsaved, 1 saved first, 2 lost (never saved), 3 left as last saved; TakeCardBack (10b): the computer still holds the card
+    // ReplaceProject (issue 183): SAVE AS under a name a project has, `ask_name`; target 1 the open project's own file;
+    // B1 CANCEL (the Name sheet again), B2 KEEP BOTH, B3 the verb (Context::save_asked).
+    // RemoveModule (Get more's REMOVE, shell/module_jobs.cpp): a Schwung module or a plug-in off the card, `ask_name`
+    // its name, `ask_target` which and what goes with it (module_list.h RemoveAsks), Context::module_asked its id;
+    // B1 CANCEL, B3 REMOVE.
     Ask ask = Ask::None;
     int32_t ask_target = 0;
     std::array<char, 48> ask_name {}; // DeleteFile: the file's or the folder's name
@@ -613,8 +741,15 @@ struct UiState {
     int8_t loop_clear = -1;
     uint32_t loop_clear_at = 0;
     int8_t fx_loop = -1;
-    int8_t fx_sub = -1; // the effect page (Rack) on a mixer submix's chain (Shift + Knob FX on the mixer), -1 none
-    bool mixer_picker = false; // the effect picker came from the mixer's FX block (its plus): done or backed out, back there
+    // The effect page (Rack) on a chain of the mixer's second row (Shift + Knob FX on the mixer): a submix's, or the
+    // input's (fx_sub_input, Record's FX too); -1 none.
+    static constexpr int8_t fx_sub_input = int8_t(sub_count);
+    int8_t fx_sub = -1;
+    bool fx_from_record = false; // fx_sub_input: opened by Record's FX, where B1 goes back; else from the mixer
+    // The door the effect picker came through ((b) step 6): the mixer's FX block or Stage's FX (its plus); done or
+    // backed out, back there. None: a chain page's own, which stays.
+    enum class PickerDoor : uint8_t { None, Mixer, Stage };
+    PickerDoor picker_door = PickerDoor::None;
     // SD card access (shell/card_access.h): the card as the service thread
     // last saw it, copied in on the MIDI thread.
     CardView card;
@@ -640,6 +775,47 @@ struct UiState {
         }
     };
     PrintSheet print_sheet;
+    // A device's options over the page (shell/options_sheet.h; Ableton Move's Shift + the wheel's push, on every
+    // screen): a short list of jobs, the wheel walks it, Push does one, B1 closes it. A row pushed may take the wheel
+    // (TRANSPOSE, LENGTH) until it is pushed again: `options_turning`, TRANSPOSE's turns so far in `options_by`.
+    enum class Options : uint8_t { None, Browser, Punch, Slice, Sample, Device, KnobFx, MixPages, Track, Clip, Song };
+    Options options = Options::None;
+    uint8_t options_row = 0;
+    PageId options_page = PageId::Stage; // where it was opened, and on which track: either one another, it closes
+    uint8_t options_on = 0;
+    uint8_t options_track = 0; // Track: whose, the track selected staying so
+    bool options_turning = false;
+    int8_t options_by = 0;
+    // COPY or MOVE there: the track whose place the next step or track button picks while the sixteen tracks are
+    // latched (tracks_shown), -1 none.
+    int8_t track_pick_from = -1;
+    bool track_pick_move = false;
+    // A knob of a page where all eight turn a value (pad_play_knobs(), shell/bindings.h): the last turned, 0-7, and when.
+    int8_t knob_turned = -1;
+    uint32_t knob_turned_at = 0;
+    // Record's input rows for a device's wheel (shell/input_rows.h): the row in hand (source, gain, monitor, start,
+    // length), and whether the wheel turns its value (gain and start, after a push) instead of moving.
+    uint8_t record_row = 0;
+    bool input_turning = false;
+    // The Set Overview (shell/set_overview.h): the page of 32 pads in view, the pad picked (page * 32 + pad; -1 none),
+    // the one Delete asks about (-1 none), the empty pad a new project takes at its first save (-1 none). The load Play
+    // waits for is the Context's (Context::overview_load).
+    uint16_t overview_page = 0;
+    int16_t overview_pick = -1, overview_asks = -1, overview_new = -1;
+    // The way out of it the open question asks about (the Project list's LOAD or NEW question, asked first): open the
+    // project (0), open it and play it (1), a new project (2); -1 none. With the pad picked and the track button's
+    // track (-1 none), as they were when it was asked.
+    int8_t overview_way = -1, overview_way_track = -1;
+    int16_t overview_way_pad = -1;
+    // Workflow (shell/workflow.h): the row in hand.
+    uint8_t workflow_row = 0;
+    // The Device View (shell/device_view.h): the item of the selected track in focus (the track, ARP, CHORD, its
+    // sound, its effects and the plus after them).
+    uint8_t device_focus = 0;
+    // An effect copied there (Copy held + the wheel's push), pasted by the next push while Copy is held: its chain
+    // (model/project.h numbers) and slot; -1 none.
+    int32_t fx_copied_chain = -1;
+    uint8_t fx_copied_slot = 0;
     // The AUTO SAMPLE sheet (shell/auto_sample.h): the plug-in track it samples, how, which row of cards is on
     // K1-K3 (0 KEYS: low, high, step; 1 NOTE: layers, hold, tail; 2 SOUND: tap, loop, level), and whether it runs.
     struct AutoSheet {
@@ -669,6 +845,7 @@ struct UiState {
     // Flatten (shell/flatten_jobs.cpp): the kit pad whose render is under way (track -1: none), for the pad EFFECTS
     // page's header and its Shift + B1, which calls it off then.
     int8_t flatten_track = -1;
+    bool flatten_saves = false; // Save Sample's render: the pad is left as it is
     int32_t flatten_tail = 0;   // the stock app's Resample Pad: the tail asked last, offered again (seconds)
     uint8_t flatten_pad = 0;
     // Seq held + Sample Record: each pattern pad freezes or thaws its pattern of the selected track until Seq is let
@@ -710,10 +887,23 @@ struct UiState {
     // colour_seq: the same sheet for sequence colour_scene's colour (Sequences' or Patterns' MENU).
     bool colour_sheet = false, colour_seq = false;
     uint8_t colour_track = 0, colour_before = 0, colour_scene = 0;
-    // A word over the header for a moment: what an undo, redo, delete or copy did. Up to 95 bytes of UTF-8:
-    // some notices carry a file or plug-in name.
+    uint8_t colour_from = 0; // the track selected as it opened: another selected closes it (the Move opens it for any)
+    // A notice over the header for a moment (shell/notice.h, N9-A): a glyph and one to three words, a name counted as
+    // one. Up to 95 bytes of UTF-8: some notices carry a file or plug-in name.
     char notice[96] {};
     uint32_t notice_at = 0;   // ms
+    ui::Icon notice_icon = ui::Icon::None;
+    uint8_t notice_words = 0; // its words, a name as one (the preview's text audit flags more than three)
+    // The header's job pill (N9-A, Context::job_tick): a job that runs (a print, a render, Stems, a file being written)
+    // in a glyph and one to three words, set each tick while it runs ("" none). `job_page`: the page that draws the job
+    // itself, where the pill stays out (255 none).
+    ui::Icon job_icon = ui::Icon::None;
+    char job[32] {};
+    uint8_t job_page = 255;
+    // D1-A (one confirmation rule): a notice of what an erase or change undo restores, shown 3 s with the undo keys
+    // (SHIFT -) beside it (Context::undo_notice); Erased adds the bin glyph. notice() sets None.
+    enum class NoticeUndo : uint8_t { None, Erased, Changed };
+    NoticeUndo notice_undo = NoticeUndo::None;
 };
 // What the three pots turn changed under them (a new page of values): each picks its value up again.
 inline void release_pots(UiState& ui) { for (auto& pot : ui.pots) release(pot); }

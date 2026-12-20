@@ -4,6 +4,8 @@
 #include "rhythmer/engine/engine_host.h"
 #include "rhythmer/engine/print_player.h"
 #include "rhythmer/plugin/plugin_rack.h"
+#include "rhythmer/plugin/plugin_sleep.h"
+#include "rhythmer/shell/chain_notes.h"
 #include "rhythmer/shell/print_engine.h"
 #include "rhythmer/shell/sample_library.h"
 #include <filesystem>
@@ -15,7 +17,7 @@ void Context::print(const PrintAsk& ask) {
     if (ask.mode == PrintAsk::Freeze) { freeze(ask); return; } // freeze plan F2b, `rhythmer-freeze` and `rhythmer-unfreeze`
     if (ask.mode == PrintAsk::Unfreeze) { unfreeze(ask.track); return; }
     if (ask.mode == PrintAsk::AutoSample) {
-        if (ask.check) { if (!autosample_check(ask.track, ask.sampling)) notice("A print is under way"); }
+        if (ask.check) { if (!autosample_check(ask.track, ask.sampling)) notice(ui::Icon::Ban, "Print busy"); }
         else autosample(ask.track, ask.sampling, ask.probe_first);
         return;
     }
@@ -28,14 +30,13 @@ void Context::print(const PrintAsk& ask) {
     job.track = t;
     job.tap = ask.tap;
     job.tail = ask.tail;
-    for (unsigned p = 0; p < pattern_count; ++p) {
-        bool asked = (ask.patterns[p / 64] >> (p % 64)) & 1;
-        if (ask.all ? !patterns.at[t][p].empty() : asked) job.patterns.push_back(uint8_t(p));
-    }
+    const ClipSet printable = clips_to_print(project, patterns, t);
+    for (unsigned p = 0; p < pattern_count; ++p)
+        if (has_clip(ask.all ? printable : ask.patterns, p)) job.patterns.push_back(uint8_t(p));
     bool none = !ask.all;
     for (auto bits : ask.patterns) none &= bits == 0;
     if (none) job.patterns.push_back(project.tracks[t].pattern); // the one it plays
-    if (job.patterns.empty()) { printer->note("track " + std::to_string(t + 1) + " has no pattern with notes"); return; }
+    if (job.patterns.empty()) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes"); return; }
     job.project = std::make_unique<Project>(project);
     if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
     job.bank = std::make_unique<PatternBank>(patterns);
@@ -61,15 +62,17 @@ void Context::freeze(const PrintAsk& ask) {
     f.tail = ask.tail;
     bool none = !ask.all;
     for (auto bits : ask.patterns) none &= bits == 0;
+    const ClipSet printable = clips_to_print(project, patterns, t);
     for (unsigned p = 0; p < pattern_count; ++p) // a deep freeze: the whole track, as nothing of it plays live
-        if (!patterns.at[t][p].empty() && (none || ask.all || ask.deep || ((ask.patterns[p / 64] >> (p % 64)) & 1))) f.set(p, true);
+        if (has_clip(printable, p) && (none || ask.all || ask.deep || has_clip(ask.patterns, p))) f.set(p, true);
     bool any = false;
     for (auto bits : f.patterns) any |= bits != 0;
-    if (!any) { printer->note("track " + std::to_string(t + 1) + " has no pattern with notes to freeze"); return; }
+    if (!any) { printer->note("track " + std::to_string(t + 1) + " has no clip with notes to freeze"); return; }
     const uint32_t bit = 1u << t;
     if (ask.deep && !deep(t)) { deep_hold |= bit; deep_sent[t] = 0; } // its plug-ins stay until the print plays
     thawing &= ~bit;
     prints.freeze[t] = f;
+    added_prints[t] = {};
     dirty = true;
     refreeze(t);
 }
@@ -85,6 +88,7 @@ void Context::refreeze(unsigned track) {
     const unsigned t = track % track_count;
     if (!frozen(t)) return;
     ++freeze_serial[t];        // what an earlier ask is still making is dropped
+    added_prints[t].adding = {}; // asked for again after, so that what is to play now does not wait for them
     freeze_waiting |= 1u << t; // started from print_tick() once the print engine is free
 }
 
@@ -110,6 +114,7 @@ void Context::go_live(unsigned track) {
     freeze_waiting &= ~(1u << t);
     bool was = frozen(t);
     prints.freeze[t] = TrackFreeze {};
+    added_prints[t] = {};
     Command c {Command::Type::Freeze, uint8_t(t)}; // none: live again at once
     host.send(c);
     if (was) dirty = true;
@@ -118,6 +123,7 @@ void Context::go_live(unsigned track) {
 void Context::print_tick() {
     audio_tick(); // freeze plan F3: audio tracks' regions and takes (shell/audio_jobs.cpp)
     if (!printer) return;
+    printer->set_loading(ui.loading);
     autosample_tick();
     flatten_tick(); // a kit pad's flatten made: its file read onto it (shell/flatten_jobs.cpp)
     // Freeze plan F2b: packs the audio thread is done with, freed on the print thread; prints ready to play, sent to
@@ -127,7 +133,8 @@ void Context::print_tick() {
     FreezeReady ready;
     while (printer->take_ready(ready)) {
         const unsigned t = ready.track % track_count;
-        bool wanted = ready.project_path == project_path && ready.serial == freeze_serial[t] && frozen(t);
+        const PrintEnd end = print_end(ready.serial == freeze_serial[t] && frozen(t), ready.project_path == project_path, ready.pack != nullptr);
+        const bool wanted = end == PrintEnd::Ready || end == PrintEnd::Failed;
         // Freeze plan F2c: the PRINT sheet waiting for this freeze closes once it is sent (or says why not).
         auto& sheet = ui.print_sheet;
         bool sheet_waits = wanted && sheet.printing && sheet.track == t && sheet.serial == ready.serial;
@@ -135,19 +142,25 @@ void Context::print_tick() {
             sheet.printing = false;
             if (ui.page == PageId::Print) back();
         }
-        if (!wanted || !ready.pack) {
+        if (end != PrintEnd::Ready) {
             printer->discard(ready.pack);
-            if (wanted) notice("Track " + std::to_string(t + 1) + " not frozen: " + ready.error);
+            print_lost(end, added_prints[t], freeze_waiting, t, ready.added);
+            if (end == PrintEnd::Failed && ready.added == ClipSet {}) // new clips: the prints before play on, no notice
+                notice(ui::Icon::Warn, "T" + std::to_string(t + 1) + " not frozen"); // ready.error: in the print log
             continue;
         }
         print_peaks[t] = std::move(ready.peaks); // freeze plan F2c: Stage's picture of each print
         Command c {Command::Type::Freeze, uint8_t(t), 0, 0, 1}; // on the next bar while playing
         c.freeze = ready.pack;
         const bool deep_pack = ready.pack->deep;
-        if (!host.send(c)) printer->discard(ready.pack);
-        else {
+        if (!host.send(c)) {
+            printer->discard(ready.pack);
+            print_lost(PrintEnd::NotSent, added_prints[t], freeze_waiting, t, ready.added);
+        } else {
+            if (prints_landed(prints.freeze[t], added_prints[t], ready.added, ready.in_pack)) dirty = true;
             if (deep_pack) deep_sent[t] = now ? now : 1; // freeze plan F2d: its plug-ins go once the engine sleeps
-            if (sheet_waits) notice("Track " + std::to_string(t + 1) + (deep_pack ? " deep frozen" : " frozen"));
+            const ui::Icon glyph = deep_pack ? ui::Icon::DeepSnow : ui::Icon::Snow;
+            if (sheet_waits) notice(glyph, "Track " + std::to_string(t + 1) + " frozen");
         }
     }
     // Freeze plan F2d: a deep freeze's plug-ins let go once its print plays and the engine has gone to sleep (a
@@ -167,9 +180,19 @@ void Context::print_tick() {
     deep_now.store(deep_bits, std::memory_order_relaxed);
     thawing_now.store(thawing, std::memory_order_relaxed);
     thaw_took_now.store(thaw_took, std::memory_order_relaxed);
-    if (freeze_waiting && !printer->busy() && !project_path.empty() && !(save_pending&&!save_is_recovery&&save_target!=project_path)) {
-        unsigned t = 0;
-        while (!((freeze_waiting >> t) & 1)) ++t;
+    // A clip without notes a deep-frozen track has come to play since (launched, put in the song, kept in a scene), under a
+    // plug-in that plays by itself: printed too, the prints it has playing on meanwhile. The serial stays: prints ready
+    // and not taken yet still land.
+    for (unsigned t = 0; t < track_count; ++t) {
+        const uint32_t bit = 1u << t;
+        const bool asked = ui.print_sheet.printing && ui.print_sheet.track == t; // its sheet waits for the prints under way
+        auto& more = added_prints[t];
+        if (!deep(t) || asked || ((freeze_waiting | thawing) & bit) || project_path.empty() || printer->busy() || more.adding != ClipSet {}) continue;
+        more.adding = clips_to_add(project, patterns, t, prints.freeze[t], more);
+        if (more.adding != ClipSet {}) freeze_waiting |= bit;
+    }
+    if (freeze_waiting && card_hold == CardHold::None && !printer->busy() && !project_path.empty()) {
+        const unsigned t = unsigned(next_to_print(freeze_waiting, added_prints));
         const auto& f = prints.freeze[t];
         PrintJob job;
         job.project_path = project_path;
@@ -179,8 +202,9 @@ void Context::print_tick() {
         job.freeze = true;
         job.deep = f.state == FreezeState::Deep; // freeze plan F2d
         job.serial = freeze_serial[t];
-        for (unsigned p = 0; p < pattern_count; ++p)
-            if (f.plays(p) && !patterns.at[t][p].empty()) job.patterns.push_back(uint8_t(p));
+        job.opening = ui.loading;
+        job.added = added_prints[t].adding;
+        job.patterns = clips_in_job(project, patterns, t, f, job.added);
         job.project = std::make_unique<Project>(project);
         if (ui.chop_sample < sample_slots && ui.slices.count) job.project->chops.edit(ui.chop_sample).slices = ui.slices; // slice hits as Chop has them (issue 24)
         job.bank = std::make_unique<PatternBank>(patterns);
@@ -190,7 +214,7 @@ void Context::print_tick() {
         bool empty = job.patterns.empty();
         if (empty || printer->start(std::move(job))) freeze_waiting &= ~(1u << t);
         if (empty) {
-            unfreeze(t); // its patterns have no notes left
+            unfreeze(t); // none of its patterns has anything to print
             if (ui.print_sheet.printing && ui.print_sheet.track == t) { ui.print_sheet.printing = false; if (ui.page == PageId::Print) back(); }
         }
     }
@@ -200,11 +224,14 @@ void Context::print_tick() {
         const auto* known = prints.find(r.record.track, r.record.pattern);
         if (known && *known == r.record) continue;
         prints.put(r.record);
+        const auto& more = added_prints[r.record.track % track_count];
+        if (has_clip(more.adding, r.record.pattern) || has_clip(more.failed, r.record.pattern)) continue; // not the freeze's yet, or no pack came
+        if (!r.made) continue; // the same print, its samples in another place: nothing to save
         dirty = true; // its record goes with the project
     }
 }
 
-// Freeze plan F2d: each thawing track goes live once every plug-in it uses (its own and its chain's) has been open
+// Freeze plan F2d: each thawing track goes live once every plug-in it uses (its own, its chain's, its MIDI FX's) has been open
 // for 1.5 s (the audio thread has taken it, and work a plug-in does in the background after loading its state, such
 // as TONE3000 preparing its models, is done before it plays: done while it played, it cost xruns on the MPC); one
 // that fails to open, or 30 s without, goes live anyway and says so.
@@ -221,14 +248,13 @@ void Context::thaw_tick() {
                 if (st == PluginStatus::Failed || st == PluginStatus::Crashed) failed = true;
                 else if (st != PluginStatus::Ready || plugins->asleep(entry)) ready = false;
             };
-            const auto& tr = project.tracks[t];
-            if (tr.engine == EngineKind::Plugin) check(tr.plugin);
-            for (const auto& slot : tr.fx.slots) if (slot.kind == plugin_effect_kind) check(unsigned(slot.params[0]));
+            const uint32_t entries = track_plugins(project, t);
+            for (unsigned e = 0; e < max_plugins; ++e) if ((entries >> e) & 1) check(e);
         }
         const std::string name = "Track " + std::to_string(t + 1);
         if (failed || now - thaw_since[t] > 30000) {
             go_live(t);
-            notice(name + " live: a plug-in did not open");
+            notice(ui::Icon::PlugBroken, name + " live"); // live, with a plug-in that did not open
             continue;
         }
         if (!ready) { thaw_ready[t] = 0; continue; }
@@ -236,7 +262,7 @@ void Context::thaw_tick() {
         if (now - thaw_ready[t] < 1500) continue;
         thaw_took = now - thaw_since[t];
         go_live(t);
-        notice(name + " live");
+        notice(ui::Icon::Check, name + " live");
     }
 }
 

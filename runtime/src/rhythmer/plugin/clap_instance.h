@@ -13,8 +13,14 @@
 // once. Parameter changes are not sent to the plug-in at once: they wait for
 // its next block, as CLAP parameter events. getValue() reads what the plug-in
 // last said, so the MIDI thread never calls into it for a value.
+//
+// processBlock() leaves in its MidiBuffer the notes and key pressure the plug-in
+// sent in that block, at their frames, in place of what went in
+// (plugin/note_output.h). It allocates nothing where the caller made room for
+// NoteOutput::room messages.
 #pragma once
 
+#include "rhythmer/plugin/note_output.h"
 #include "rhythmer/plugin/screen_source.h"
 
 #include <juce_audio_processors_headless/juce_audio_processors_headless.h>
@@ -41,13 +47,15 @@ struct sample_screen;
 
 namespace rhythmer {
 
-class ClapInstance final : public juce::AudioPluginInstance, public ScreenSource
+class ClapInstance final : public juce::AudioPluginInstance, public ScreenSource, public NoteSender
 {
 public:
+    bool sendsNotes() const override { return true; }
     struct Info
     {
         std::string id, name, vendor;
         bool instrument = false;
+        bool noteEffect = false; // a MIDI FX: the note-effect feature
     };
     // The plug-ins a library holds, without making any; empty and a reason on failure.
     static std::vector<Info> list (const juce::File& library, juce::String& error);
@@ -71,10 +79,12 @@ public:
     void prepareToPlay (double rate, int block) override;
     void releaseResources() override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    // After processBlock(), on its thread: whether the plug-in was run. One that will not activate or start is not.
+    bool ran() const { return blockRan; }
     double getTailLengthSeconds() const override;
     bool takeTailChange (double& seconds); // audio thread, before the rack decides whether to sleep
     bool acceptsMidi() const override { return notePort >= 0; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return notesOut; } // it has a note port out; what one without sends counts too
     juce::AudioProcessorEditor* createEditor() override { return nullptr; }
     bool hasEditor() const override { return false; }
     // Presets. CLAP has no program list: a plug-in's presets are files (or kept inside it) that its library's preset
@@ -141,6 +151,7 @@ private:
     void readLatency();             // main thread, under `mainLock`
     void stopProcessing();          // main thread, the audio thread no longer running it
     static bool pushOut (const clap_output_events*, const clap_event_header*);
+    void takeNote (const clap_event_header&); // one it sent in this block, into `sent`
 
     std::unique_ptr<Host> host;
     Library* library;
@@ -166,6 +177,7 @@ private:
     int notePort = -1;              // the note port notes go to, -1 none
     bool clapNotes = false;         // notes as CLAP note events (else MIDI)
     bool midiNotes = false;         // the port takes MIDI (CCs, bend, pressure)
+    bool notesOut = false;
     std::vector<float> audio;       // every port's channels, `block` frames each
     std::vector<float*> inputPointers, outputPointers;
 
@@ -181,6 +193,13 @@ private:
     // All notes off (CC 123) releases each held key and all sound off (CC 120) chokes each played one, key by key:
     // a note event with key and channel -1 crashed Surge XT (its releaseNote() indexes by them).
     std::array<std::bitset<128>, 16> heldKeys {}, playedKeys {};
+    // What it sent in this block, and the keys it has started (audio thread): a note's end may name no key, only the id
+    // it started with, or every note.
+    struct Started { bool on = false; int16_t channel = 0; int32_t id = -1; };
+    NoteOutput sent;
+    std::array<Started, 128> started {};
+    uint32_t sentFrames = 0;
+    bool blockRan = false;
 };
 
 } // namespace rhythmer

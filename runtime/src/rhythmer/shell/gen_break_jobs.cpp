@@ -59,6 +59,7 @@ void Context::gen_break_tick(){
     if(sample.instrument()||sample.frames<16){fail_load("BREAK needs an audio loop");return;}
     double bpm=bars*4.0*60.0*44100.0/sample.frames;
     if(bpm*10<1||bpm*10>65535){fail_load("BREAK sample duration out of range");return;}
+    if(perfTake.track==at)perfTake={};
     if(job_b&&project.tracks[at].break_bars){
         Edit edit;edit.what="Load BREAK B";edit.track=uint8_t(at);edit.track_before=std::make_unique<TrackState>(track_state(*this,at));
         auto next=std::make_unique<TrackState>(*edit.track_before);auto& t=next->track;

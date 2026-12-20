@@ -5,22 +5,19 @@
 #include "rhythmer/plugin/plugin_rack.h"
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/context.h"
+#include "rhythmer/shell/device_places.h"
+#include "rhythmer/shell/project_samples.h"
 #include "rhythmer/shell/sample_library.h"
 #include "rhythmer/shell/sample_lists.h"
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <vector>
 
 namespace rhythmer {
 namespace fs = std::filesystem;
 
 namespace {
-// `path` is `folder` or lies in it.
-bool within(const std::string& path, const std::string& folder) {
-    if (folder.empty() || path.size() < folder.size() || path.compare(0, folder.size(), folder)) return false;
-    return path.size() == folder.size() || path[folder.size()] == '/' || folder.back() == '/';
-}
-
 // The data folder that is an MPC 3 track's, program's or project's own; empty for any other file.
 std::string owned_folder(const std::string& path) {
     const fs::path file(path);
@@ -30,21 +27,21 @@ std::string owned_folder(const std::string& path) {
     return tail ? (file.parent_path() / (file.stem().string() + tail)).string() : std::string();
 }
 
-// A sample slot of the open project plays `path`, something in it, or something in its data folder.
-bool sample_in_use(const Context& c, const std::string& path) {
-    const std::string data = owned_folder(path);
+// A sample slot of the open project plays one of these paths, or something in one.
+bool slot_plays(const Context& c, const std::vector<std::string>& paths) {
     for (const auto& ref : c.project.samples) {
         if (!ref.used()) continue;
         std::string file = ref.path;
         part_of_file(ref.path, &file); // "<file>#<pad>": a pad of a program (shell/sample_lists.h)
-        if (within(file, path) || (!data.empty() && within(file, data))) return true;
+        for (const auto& path : paths) if (!path.empty() && within_on_card(file, path)) return true;
     }
     return false;
 }
+bool sample_in_use(const Context& c, const std::string& path) { return slot_plays(c, {path, owned_folder(path)}); }
 
 bool plugin_in_use(const Context& c, const std::string& path) {
     for (const auto& ref : c.project.plugins)
-        if (ref.used() && within(ref.path, path)) return true;
+        if (ref.used() && path_within(ref.path, path)) return true;
     return false;
 }
 
@@ -55,6 +52,12 @@ void ask_delete(Context& c, const std::string& path, const std::string& name, De
 }
 } // namespace
 
+bool project_in_use(const Context& c, const std::string& path) {
+    std::vector<std::string> folders;
+    for (const char* tail : project_tails) folders.push_back(project_folder_of(path, tail).string());
+    return slot_plays(c, folders);
+}
+
 bool samples_erase(Context& c) {
     if (!c.library) return false;
     const auto files = c.library->files();
@@ -64,28 +67,40 @@ bool samples_erase(Context& c) {
     if (list_folder(c.library->folder())) { c.library->unlist(file.path); return true; } // in a list: off it, the file kept
     const std::string card = c.library->card(), samples = samples_folder(card); // <card>/Rhythmer/Samples
     const std::string name = fs::path(file.path).filename().string();
-    if (part_of_file(file.path)) { c.notice("Delete: its file, not a preset of it"); return true; }
-    if (card.empty() || !within(file.path, card) || file.path == card) { c.notice("Delete: files on the card only"); return true; }
-    if (fs::path(file.path).parent_path().string() == card) { c.notice("Delete: not the card's own folders"); return true; }
+    if (part_of_file(file.path)) { c.notice(ui::Icon::Ban, "Part of file"); return true; }
+    const DevicePlace* place = path_within(file.path, card) ? nullptr : place_of(file.path); // off the card, in one of the device's
+    if (place && (!place->writable || file.path == place->path)) { c.notice(ui::Icon::Ban, "Read only"); return true; }
+    if (card.empty() || (!place && !path_within(file.path, card)) || file.path == card) { c.notice(ui::Icon::Ban, "Card files only"); return true; }
+    if (fs::path(file.path).parent_path().string() == card) { c.notice(ui::Icon::Ban, "Card top folder"); return true; }
     // In Rhythmer's folder only what is in its Samples folder: the samples are the user's, the rest Rhythmer's.
-    if (within(file.path, (fs::path(card) / "Rhythmer").string()) && (!within(file.path, samples) || file.path == samples)) {
-        c.notice("Delete: not in Rhythmer's folder");
+    if (path_within(file.path, (fs::path(card) / "Rhythmer").string()) && (!path_within(file.path, samples) || file.path == samples)) {
+        c.notice(ui::Icon::Ban, "Rhythmer folder");
         return true;
     }
-    if (sample_in_use(c, file.path)) { c.notice("In use by this project"); return true; }
+    if (sample_in_use(c, file.path)) { c.notice(ui::Icon::Ban, "In use"); return true; }
     const bool program = !file.folder && !owned_folder(file.path).empty();
     ask_delete(c, file.path, name, file.folder && !file.presets ? DeleteWhat::Folder : program ? DeleteWhat::Program : DeleteWhat::File);
     return true;
 }
 
 bool plugins_erase(Context& c) {
-    if (!c.plugins || !c.library) return false;
+    if (!c.plugins) return false;
     const auto view = c.plugins->view();
+    if (view.looking) return true; // its rows are not there yet
     if (view.files.empty()) return false;
-    const auto& file = view.files[std::min<size_t>(c.ui.plugins_cursor, view.files.size() - 1)];
-    if (view.root.empty() || !within(file.path, view.root) || file.path == view.root) { c.notice("Delete: plug-ins on the card only"); return true; }
-    if (file.path == view.folder) { c.notice("Delete: its bundle, not one plug-in of it"); return true; } // a bundle's plug-ins, listed
-    if (plugin_in_use(c, file.path)) { c.notice("In use by this project"); return true; }
+    const int row = c.plugin_row_seen(view.files, view.note_fx);
+    if (row < 0) return true; // that row is gone
+    const auto& file = view.files[size_t(row)];
+    if (view.note_fx && file.marked) { // in the MIDI FX list by hand: off it, the file kept (as STARRED's)
+        c.plugins->mark_note_fx(file, false);
+        c.plugins->relist();
+        c.notice(ui::Icon::Minus, "Off the list");
+        return true;
+    }
+    if (!c.library) return false;
+    if (view.root.empty() || !path_within(file.path, view.root) || file.path == view.root) { c.notice(ui::Icon::Ban, "Card plug-ins only"); return true; }
+    if (file.path == view.folder || (view.note_fx && file.id)) { c.notice(ui::Icon::Ban, "Part of bundle"); return true; } // a bundle's plug-ins, listed
+    if (plugin_in_use(c, file.path)) { c.notice(ui::Icon::Ban, "In use"); return true; }
     ask_delete(c, file.path, file.name.empty() ? fs::path(file.path).filename().string() : file.name,
                file.folder ? DeleteWhat::PluginFolder : DeleteWhat::Plugin);
     return true;
@@ -96,7 +111,7 @@ void delete_asked(Context& c) {
     const auto what = DeleteWhat(c.ui.ask_target);
     const bool plugin = what == DeleteWhat::Plugin || what == DeleteWhat::PluginFolder;
     // Asked again here: the project may have taken it up since the question.
-    if (plugin ? plugin_in_use(c, c.delete_path) : sample_in_use(c, c.delete_path)) { c.notice("In use by this project"); c.delete_path.clear(); return; }
+    if (plugin ? plugin_in_use(c, c.delete_path) : sample_in_use(c, c.delete_path)) { c.notice(ui::Icon::Ban, "In use"); c.delete_path.clear(); return; }
     if (!plugin) { c.stop_preview(); c.library->preview({}); } // what was heard of it stops
     c.library->remove(c.delete_path);
     c.delete_path.clear();
@@ -107,7 +122,7 @@ void delete_tick(Context& c) {
     const unsigned done = c.library->removals();
     if (done == c.removals_seen) return;
     c.removals_seen = done;
-    if (c.ui.page == PageId::Plugins) c.plugins->browse(c.plugins->view().folder); // its rows, without what went
+    if (c.ui.page == PageId::Plugins) c.plugins->relist(); // its rows, without what went
 }
 
 } // namespace rhythmer

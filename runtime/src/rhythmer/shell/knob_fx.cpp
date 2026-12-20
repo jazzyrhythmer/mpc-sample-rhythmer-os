@@ -12,6 +12,7 @@
 #include "rhythmer/engine/stock_knob_fx.h"
 #include "rhythmer/shell/app_profile.h"
 #include "rhythmer/shell/context.h"
+#include "rhythmer/shell/knob_fx_names.h"
 #include "rhythmer/shell/sample_library.h"
 #include "rhythmer/shell/stock_vst2.h"
 #include "rhythmer/plugin/plugin_rack.h"
@@ -31,8 +32,9 @@ void Context::knob_fx_button() {
         ui.knob_cursor = project.stock_knob.fx;
         const unsigned fx = project.stock_knob.fx;
         const auto& vsts = stock_vst2_list(); // a card VST2 effect's own name (phase 9)
-        if (k.on) notice("Knob FX: " + (stock_knob_is_vst2(fx) ? (fx - stock_knob_fx_count < vsts.size() ? vsts[fx - stock_knob_fx_count].name : std::string())
-                                                                  : std::string(stock_knob_fx(fx).name)));
+        const std::string name = stock_knob_is_vst2(fx) ? (fx - stock_knob_fx_count < vsts.size() ? vsts[fx - stock_knob_fx_count].name : std::string())
+                                                       : std::string(stock_knob_fx(fx).name);
+        if (k.on) notice(ui::Icon::Knob, notice_name(name), "Knob FX: " + name);
         send_knob_state();
         return;
     }
@@ -40,10 +42,10 @@ void Context::knob_fx_button() {
         if (!k.kind) knob_fx_load(k.choice);
         ui.knob_cursor = k.choice;
         if (!stock_controls()) open(PageId::KnobFx); // the stock app: K1-K3 take the effect, the page stays
-        notice(std::string("Knob FX: ") + knob_fx_entry(k.choice).name);
+        notice(ui::Icon::Knob, notice_name(knob_fx_name(k.choice)), "Knob FX: " + knob_fx_name(k.choice));
     } else {
         if (ui.page == PageId::KnobFx && !stock_controls()) back();
-        notice("Knob FX off");
+        notice(ui::Icon::Knob, "Knob FX off", "Knob FX off");
     }
     send_knob_state();
 }
@@ -58,7 +60,7 @@ void Context::knob_fx_load(unsigned entry) {
         unsigned plugin = s.plugin;
         for (unsigned e = 0; stock_knob_is_vst2(entry) && plugin >= max_plugins && e < max_plugins; ++e)
             if (!project.plugins[e].used()) plugin = e;
-        if (stock_knob_is_vst2(entry) && plugin >= max_plugins) { notice("No room for another plug-in"); return; }
+        if (stock_knob_is_vst2(entry) && plugin >= max_plugins) { notice(ui::Icon::Plug, "Plug-ins full"); return; }
         s.on = true; s.fx = uint8_t(entry); s.plugin = uint8_t(plugin);
         s.values = stock_knob_defaults(entry);
         if (stock_knob_is_vst2(entry)) stock_vst_plugin(true);
@@ -172,11 +174,11 @@ void Context::knob_fx_all() {
         bool all = true;
         for (unsigned n = 0; n < 16; ++n) all &= k.pad_on(ui.track, first + n);
         for (unsigned n = 0; n < 16; ++n) k.set_pad(ui.track, first + n, !all);
-        notice(all ? "Knob FX: no pads" : "Knob FX: all pads");
+        notice(ui::Icon::Knob, all ? "No pads" : "All pads", all ? "Knob FX: no pads" : "Knob FX: all pads");
     } else {
         bool all = k.tracks == 0xffff;
         k.tracks = all ? 0 : 0xffff;
-        notice(all ? "Knob FX: no tracks" : "Knob FX: all tracks");
+        notice(ui::Icon::Knob, all ? "No tracks" : "All tracks", all ? "Knob FX: no tracks" : "Knob FX: all tracks");
     }
     send_knob_targets();
 }
@@ -192,7 +194,7 @@ void Context::knob_fx_bypass() {
     }
     auto& k = project.knob_fx;
     k.bypass = !k.bypass;
-    notice(k.bypass ? "Knob FX bypassed" : "Knob FX engaged");
+    notice(ui::Icon::Knob, k.bypass ? "Knob FX bypassed" : "Knob FX engaged", k.bypass ? "Knob FX bypassed" : "Knob FX engaged");
     send_knob_state();
     dirty = true;
 }

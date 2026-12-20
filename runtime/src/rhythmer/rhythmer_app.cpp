@@ -1,19 +1,34 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/rhythmer_app.h"
+#include "rhythmer/shell/card_paths.h"
+#include "rhythmer/console/frame.h"
+#include "rhythmer/console/words.h"
 #include "rhythmer/crash_log.h"
 #include "drivers/card_share.h"
 #include "drivers/direct_monitor.h"
+#include "drivers/mirror_stream.h"
 #include "drivers/mixer.h"
 #include "drivers/platform.h"
 #include "surface/pads.h"
 #include "drivers/power_button.h"
 #include "drivers/sd_update.h"
 #include "rhythmer/shell/app_profile.h"
+#include "rhythmer/shell/device_places.h"
 #include "rhythmer/shell/stock_song.h"
 #include "rhythmer/shell/track_colours.h"
 #include "rhythmer/shell/update.h"
+#include "rhythmer/shell/screen_view.h"
+#include "rhythmer/shell/stems_find.h"
+#include "rhythmer/shell/voice.h"
+#include "rhythmer/engine/dsp.h"
 #include "rhythmer/pages/page.h"
+#include "rhythmer/move_screens/common.h"
+#include "rhythmer/move_screens/move_screens.h"
+#include "rhythmer/note_fx_screens/screens.h"
+#include "rhythmer/net/adapter.h"
+#include "rhythmer/schwung/module_host.h"
+#include "rhythmer/schwung/mpc_device.h"
 #include "rhythmer/ui/paint.h"
 #include <spawn.h>
 #include <sys/wait.h>
@@ -24,6 +39,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <filesystem>
+#include <iostream>
 #include <fstream>
 #include <sched.h>
 #include <sstream>
@@ -61,11 +77,21 @@ void stop_stock_web_server() {
 } // namespace
 
 
+// Screen Mirror's thread is the runtime's: its rule (usb_lease()) reads what goes next.
+RhythmerApp::~RhythmerApp() { set_mirror_access({}); }
+
 RhythmerApp::RhythmerApp()
     : shell(host), library(host), plugins(host), printer(&library), frame(std::make_unique<rhythmer::Snapshot>()) {
+    rhythmer::fit_profile(rhythmer::app_profile()); // before the input and screen threads, which read it; the rack's and the print engine's run already and never read midi_fx
     rhythmer::crash_log::install(); // before the threads start, so a crash on any of them leaves a report on the card
+    rhythmer::load_note_fx_font(); // before the rack's screen thread or the display's draws
     shell.set_library(&library);
+    plugins.keep_index();
     shell.set_plugins(&plugins);
+    if (schwung::device().on_card) { // GET MORE: where Rhythmer installs modules, and plug-ins, itself (the MPC)
+        shell.set_modules(&modules);
+        shell.set_plugin_store(&plugin_store);
+    }
     shell.set_printer(&printer);
     printer.set_pager(&host.streams()); // freeze plan F2b: prints are read through the instruments' pager
     shell.set_store(&store);
@@ -87,6 +113,7 @@ RhythmerApp::RhythmerApp()
     if (rhythmer::stock_song()) host.use_stock_song_tail(rhythmer::stock_mixdown_tail); // the song's mixdown as the stock app's (shell/stock_song.h)
     // MIDI played by hand goes out as the audio thread emits it, not at the MIDI loop's next pass.
     host.set_hand_waker([](void* app) { static_cast<RhythmerApp*>(app)->session().wake_midi(); }, this);
+    shell.context().live_wake = [this] { session().wake_midi(); };
     // The card's settings now, not first on the service thread: the runtime opens the audio device with
     // audio_format() as it starts, and Settings' rate from that first open spares a reopen moments later
     // (the codec powered down and up again, its mute shut a second, and the USB-C gadget rebound twice).
@@ -160,8 +187,11 @@ void RhythmerApp::render(const AudioBlock& input, AudioBlock& output) {
     const bool direct = shell.usb_direct_on();
     host.set_usb_direct(direct);
     host.set_usb_submixes(shell.usb_submixes_on());
-    host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], input_route.usb_block(audio_frames),
-                usb_full ? usb_block.data() : nullptr);
+    const float* usb = input_route.usb_block(audio_frames);
+    // The input as Rhythmer hears it, where a Schwung module reads it, before anything renders (the MPC's; the Move's
+    // own loop puts its input there itself).
+    schwung::module_input_heard({input.data(), usb, host.record_source(), host.input_taken(), shell.input_gain(), unsigned(rhythmer::dsp::sample_rate())});
+    host.render(output.data(), audio_frames, shell.volume(), input.data(), &stem_block.track[0][0], usb, usb_full ? usb_block.data() : nullptr);
     // The USB DEVICE page (a device on the port while it is a USB host): the main mix, after MAIN VOLUME, to the device
     // at OUT LEVEL when OUT TO is it or Both; the jacks go quiet when it is the device alone and the device plays.
     input_route.set_host_gain(shell.usb_dev_in_gain());
@@ -197,6 +227,32 @@ void RhythmerApp::surface(const SurfaceEvent& event) {
     if (pressed && !event.syncing) boot_skip.store(true, std::memory_order_relaxed);
     if (!event.syncing) touched.store(now_ms(), std::memory_order_relaxed); // any control: the screensaver goes, or waits
     shell.surface(event, now_ms());
+}
+
+void RhythmerApp::gamepad(const GamepadEvent& event) {
+    // A remote tool's prompt owns the controls while it is shown; a key during the boot animation fades it out.
+    if (session().prompting.load() && event.kind == GamepadEvent::Kind::Key) return;
+    if (event.kind == GamepadEvent::Kind::Key && event.down) boot_skip.store(true, std::memory_order_relaxed);
+    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    console.gamepad(event, now_ms());
+}
+
+void RhythmerApp::move_input(const MoveInput& event) {
+    // As gamepad(): a remote tool's prompt owns the controls, a press fades the boot animation out.
+    const bool press = event.down && (event.kind == MoveInput::Kind::Pad || event.kind == MoveInput::Kind::Button ||
+                                      event.kind == MoveInput::Kind::Step);
+    if (session().prompting.load() && (press || event.kind == MoveInput::Kind::Button)) return;
+    if (press) boot_skip.store(true, std::memory_order_relaxed);
+    touched.store(now_ms(), std::memory_order_relaxed); // the screensaver goes, or waits
+    move_layer.input(event, now_ms());
+}
+
+// The Move's pads in the cycle that read them (rhythmer/move/direct_pads.cpp): a plain note sounds in this block. Not
+// while a remote tool's prompt owns the controls (move_input() drops the press then).
+void RhythmerApp::move_now(const MoveInput& event) {
+    move_now_seen.fetch_add(1, std::memory_order_relaxed);
+    if (session().prompting.load(std::memory_order_relaxed)) return;
+    move_layer.hand(event, host);
 }
 
 void RhythmerApp::midi(const MidiPortInfo& port, const MidiPacket& packet) {
@@ -302,11 +358,27 @@ void RhythmerApp::lights(SurfaceLights& lights, Clock::time_point) {
         send(button & 0x7f, true); send(button & 0x7f, false);
         if (shifted) send(uint8_t(SurfaceButton::Shift), false);
     }
+    if (console_home.load(std::memory_order_relaxed) && console.home(now_ms())) console_home.store(false, std::memory_order_relaxed); // the Brick starts on Step Edit (D7)
+    console.tick(now_ms()); // held keys repeat, held sticks scroll
+    move_layer.tick(now_ms()); // the Move's holds that came due
     shell.lights(lights, now_ms());
 }
 
+void RhythmerApp::move_lights(MoveLights& lights, Clock::time_point) { move_layer.lights(lights, now_ms()); }
+
 std::string RhythmerApp::command(const std::string& action, const std::string& argument, Hardware&) {
     // USB-C in now, as UsbAudioInput::json(), and the round trip from a Note On played by hand to its sound back on it.
+    if (action == "rhythmer-console") { // the right stick's gesture (D4): circling, or pushed and held
+        if (argument == "circle" || argument == "hold")
+            console.set_gesture(argument == "hold" ? rhythmer::console::Gesture::Hold : rhythmer::console::Gesture::Circle);
+        else if (!argument.empty()) return "ERR use rhythmer-console [circle|hold]";
+        const auto v = console.view();
+        static const char* const zones[] {"soft", "picture", "cards"};
+        return std::string("OK rhythmer-console layer=") + (v.layer == rhythmer::console::Layer::Live ? "live" : "nav") + " zone=" +
+               zones[unsigned(v.zone) % 3] + " soft=" + std::to_string(v.soft + 1) + " card=" + std::to_string(v.card + 1) +
+               " actions=" + std::to_string(int(v.actions)) + " gesture=" + (v.gesture == rhythmer::console::Gesture::Hold ? "hold" : "circle") +
+               " home=" + std::to_string(int(console_home.load(std::memory_order_relaxed)));
+    }
     if (action == "rhythmer-usb-input") { // and direct monitoring's counters (base's drivers/direct_monitor.h)
         const auto& d = direct_monitor();
         return "OK " + input_route.usb_json() + " loop=" + input_route.loop_json() + " direct={\"on\":" + std::to_string(int(d.on())) +
@@ -411,7 +483,7 @@ std::string RhythmerApp::command(const std::string& action, const std::string& a
                         int n = std::atoi(one.c_str());
                         if (n >= 1 && n <= int(rhythmer::pattern_count)) p = n - 1;
                     }
-                    if (p < 0) return "ERR " + action + ": no pattern " + one;
+                    if (p < 0) return "ERR " + action + ": no clip " + one;
                     ask.patterns[unsigned(p) / 64] |= uint64_t(1) << (unsigned(p) % 64);
                 }
             }
@@ -521,14 +593,80 @@ std::string RhythmerApp::command(const std::string& action, const std::string& a
 }
 
 void RhythmerApp::draw(juce::Graphics& g) {
+    const DisplayCanvas& canvas = session().canvas;
+    if (canvas.screen_only()) { draw_screen(g); return; } // the MPC
+    if (canvas.smaller()) { // Ableton Move's 128 x 64, one colour: its own drawings (rhythmer/move_screens/)
+        const uint32_t now = now_ms();
+        const Shows shows = prepare_screen(now);
+        if (shows == Shows::Boot) rhythmer::move_screens::draw_boot(move_frame, now);
+        else if (shows == Shows::Saver) move_frame.clear();
+        else rhythmer::move_screens::draw(move_frame, *frame);
+        move_frame.paint(g);
+        return;
+    }
+    // A larger panel (the Brick): the screen at its place, the console's hint bar and margins round it, redrawn at
+    // the panel's scale only where the frame changed (console/frame.h). The runtime keeps the image between frames;
+    // another frame presented since this one's last (the remote prompt) needs the whole of it again.
+    if (!console_homed) { console_homed = true; console_home.store(true, std::memory_order_relaxed); } // the first frame: home
+    const uint64_t presented = session().screen.presented.load(std::memory_order_relaxed);
+    const bool whole = presented != console_presented + 1;
+    console_presented = presented;
+    const uint32_t now = now_ms();
+    const Shows shows = prepare_screen(now);
+    if (shows == Shows::Page && frame->ui.notice[0]) { // the notice in the console's keys (console/words.h)
+        const std::string words = rhythmer::console::brick_words(frame->ui.notice);
+        std::snprintf(frame->ui.notice, sizeof(frame->ui.notice), "%s", words.c_str());
+    }
+    const auto master = host.strip_meter(rhythmer::master_chain);
+    auto view = console.view();
+    view.used = true; // the hint bar from the first frame
+    const auto row = console_frame.draw(g, canvas, *frame, view, {master.left, master.right},
+                                        [&](juce::Graphics& page) { paint_screen(page, shows, now); }, shows == Shows::Page, whole);
+    console.soft_row(row);
+}
+
+// The device's screen reader (shell/voice.h, shell/screen_reader.h; Ableton Move: Schwung's): what the screen shows,
+// from the frame's snapshot, said once it has been still a moment. Screen thread; nothing where the device has no voice.
+void RhythmerApp::speak(uint32_t now) {
     using namespace rhythmer;
-    uint32_t now = now_ms();
+    const auto& voice = device_voice();
+    if (!voice.enabled || !voice.say || !voice.enabled()) return;
+    const auto& snap = *frame;
+    const auto& ui = snap.ui;
+    ScreenReader::View view;
+    if (ui.exit_open) view.view = ui.exit_asked ? "Shut down? Push to shut down, Back to stay" : "Power";
+    else if (ui.name.open()) view.view = "Text entry";
+    else if (ui.ask != UiState::Ask::None) view.view = "Question";
+    else if (ui.menu) view.view = "Menu";
+    else view.view = ScreenReader::page_name(ui.page);
+    const auto& t = snap.project.tracks[ui.track % track_count];
+    const char* kind = t.engine == EngineKind::Sampler ? "kit" : t.engine == EngineKind::Plugin ? "plug-in" : t.engine == EngineKind::Midi ? "MIDI"
+                     : t.engine == EngineKind::Keygroup ? "keygroup" : t.engine == EngineKind::Audio ? "audio" : "empty";
+    view.track = "Track " + std::to_string(ui.track % track_count + 1) + ", " + kind;
+    if (const auto knob = move_screens::touched(snap); knob.knob)
+        view.knob = knob.card.label.toStdString() + ", " + knob.card.value.toStdString() + (knob.card.unit.isEmpty() ? "" : " " + knob.card.unit.toStdString());
+    if (ui.notice[0] && now - ui.notice_at < 1500) view.message = ui.notice;
+    // A plug-in's own page that speaks for itself (a Schwung module's: Schwung's screen reader's words, as its pages
+    // say them): its latest words in the knob's place, said once still.
+    if (const auto at = plugin_screen_place(snap.project, ui); at.entry >= 0 && at.area == 0 && ui.plugin_panel.said_serial && ui.plugin_panel.said[0])
+        view.knob = ui.plugin_panel.said;
+    if (auto text = reader.next(view, now, voice.quit_hint); !text.empty()) voice.say(text);
+}
+
+void RhythmerApp::draw_screen(juce::Graphics& g) {
+    const uint32_t now = now_ms();
+    paint_screen(g, prepare_screen(now), now);
+}
+
+RhythmerApp::Shows RhythmerApp::prepare_screen(uint32_t now) {
+    using namespace rhythmer;
     const bool booting = app_profile().boot_animation;
     if (boot_skip.exchange(false, std::memory_order_relaxed) && booting) boot.skip(now);
-    if (booting && boot.covers(now)) { boot.draw(g, now); return; } // the app starts drawing as the animation fades out
+    if (booting && boot.covers(now)) return Shows::Boot; // the app starts drawing as the animation fades out
     shell.set_screen_lead(session().screen.draw_us.load(std::memory_order_relaxed) +
                           session().screen.last_push_us.load(std::memory_order_relaxed)); // issue 128
     shell.snapshot(*frame, now);
+    speak(now); // a device's screen reader (shell/voice.h): what this frame shows
     { // Settings' Screensaver (shell/screensaver.h): not while the sequencer plays, a take waits or records, or a render runs
         using Take = TakeRecorder::State;
         const Take take = Take(frame->take.state);
@@ -540,17 +678,16 @@ void RhythmerApp::draw(juce::Graphics& g) {
         if (shows) {
             ui::use_palette(frame->ui.settings.palette);
             // Screensaver art on Cover: the selected track's cover, found from its first sample or instrument.
-            std::string cover;
+            saver_cover.clear();
             if (frame->ui.settings.saver_cover) {
                 const auto& track = frame->project.tracks[frame->ui.track % track_count];
-                for (unsigned k = 0; k < sampler_pads && cover.empty() && (track.engine == EngineKind::Sampler || track.engine == EngineKind::Keygroup); ++k)
-                    for (unsigned l = 0; l < pad_layers && cover.empty(); ++l) {
+                for (unsigned k = 0; k < sampler_pads && saver_cover.empty() && (track.engine == EngineKind::Sampler || track.engine == EngineKind::Keygroup); ++k)
+                    for (unsigned l = 0; l < pad_layers && saver_cover.empty(); ++l) {
                         const PadLayer layer = track.pads[k].layer(l);
-                        if (layer.used() && layer.sample < frame->project.samples.size()) cover = frame->project.samples[layer.sample].path;
+                        if (layer.used() && layer.sample < frame->project.samples.size()) saver_cover = frame->project.samples[layer.sample].path;
                     }
             }
-            saver.draw(g, now, cover);
-            return;
+            return Shows::Saver;
         }
     }
     frame->audio_rate = session().audio.rate.load(std::memory_order_relaxed);
@@ -579,6 +716,8 @@ void RhythmerApp::draw(juce::Graphics& g) {
         m.plugins_load = machine.plugins_load.load(std::memory_order_relaxed);
         m.usb_devices = machine.usb_devices.load(std::memory_order_relaxed);
         { std::lock_guard<std::mutex> lock(machine.usb_lock); m.usb_device = machine.usb_device; m.usb_cards = machine.usb_cards; }
+        { std::lock_guard<std::mutex> lock(machine.usb_lock); m.network = machine.network; m.network_pin = machine.network_pin; }
+        m.network_online = machine.network_online.load(std::memory_order_relaxed);
         m.usb_card_rate = machine.usb_card_rate.load(std::memory_order_relaxed);
         m.usb_card_in = machine.usb_card_in.load(std::memory_order_relaxed);
         m.usb_card_out = machine.usb_card_out.load(std::memory_order_relaxed);
@@ -588,6 +727,14 @@ void RhythmerApp::draw(juce::Graphics& g) {
     show_track_colours(frame->project); // issue 69: the colour each track shows, as this frame's project has them
     ui::use_palette(frame->ui.settings.palette); // Settings > SCREEN: the colours and the face this frame is drawn in
     ui::use_face(ui::palette().face >= 0 ? unsigned(ui::palette().face) : frame->ui.settings.font); // LCD sets its own
+    return Shows::Page;
+}
+
+void RhythmerApp::paint_screen(juce::Graphics& g, Shows shows, uint32_t now) {
+    using namespace rhythmer;
+    if (shows == Shows::Boot) { boot.draw(g, now); return; }
+    if (shows == Shows::Saver) { saver.draw(g, now, saver_cover); return; }
+    const bool booting = app_profile().boot_animation;
     ui::Paint p(g);
     g.fillAll(ui::colour::bg);
     if (!booting && frame->ui.starting) return; // the start project not in yet: no page of the empty one (ui_state.h)
@@ -630,15 +777,48 @@ void RhythmerApp::read_machine(Hardware& hardware) {
         std::lock_guard<std::mutex> lock(machine.usb_lock);
         machine.usb_device = devices.empty() ? std::string() : devices.front();
     }
+    // The USB Ethernet adapter or the iPhone, every two seconds while the port is a USB host; NEW PIN, and what the
+    // iPhone waits for, at once. The address shows with the PIN in force.
+    const bool host = shell.context().usb_port().host(), new_pin = shell.context().take_new_network_pin();
+    if (new_pin) page_access.renew();
+    const rhythmer::net::PhoneState phone = follow_iphone(hardware, host);
+    const bool phone_changed = phone != iphone_seen;
+    iphone_seen = phone;
+    if (!network_at || new_pin || phone_changed || now - network_at >= 2000 || (!host && machine.network_online.load(std::memory_order_relaxed))) {
+        network_at = now ? now : 1;
+        const rhythmer::net::Adapter adapter = host ? rhythmer::net::find_adapter() : rhythmer::net::Adapter {};
+        {
+            std::lock_guard<std::mutex> lock(machine.usb_lock);
+            machine.network = rhythmer::net::network_words(adapter, phone);
+            machine.network_pin = page_access.pin();
+        }
+        machine.network_online.store(adapter.state == rhythmer::net::AdapterState::Online, std::memory_order_relaxed);
+    }
     if (hardware.card.status().state != CardShareState::Home) { machine.card.store(false, std::memory_order_relaxed); card_at = 0; return; }
     if (card_at && now - card_at < 5000) return;
     card_at = now ? now : 1;
     const StorageSpace* card = nullptr; // the first card among the mounts, as ProjectStore picks it
     auto storage = hardware.platform.storage();
-    for (const auto& space : storage) if (space.path.rfind("/media/", 0) == 0) { card = &space; break; }
+    for (const auto& space : storage) if (rhythmer::card_mount(space.path)) { card = &space; break; }
     machine.card.store(card != nullptr, std::memory_order_relaxed);
     machine.card_free.store(card ? card->free_bytes : 0, std::memory_order_relaxed);
     machine.card_total.store(card ? card->total_bytes : 0, std::memory_order_relaxed);
+}
+
+// The iPhone's programs run while the port is a USB host. They are beside the app in RAM or on the card.
+rhythmer::net::PhoneState RhythmerApp::follow_iphone(Hardware& hardware, bool host) {
+    if (!host && !iphone) return rhythmer::net::PhoneState::None;
+    if (!iphone) {
+        rhythmer::net::TetherSetup setup;
+        setup.programs = [](const std::string& top) {
+            std::error_code error;
+            const auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
+            return rhythmer::find_iphone_programs(error ? std::filesystem::path() : exe.parent_path(), top);
+        };
+        iphone = std::make_unique<rhythmer::net::IphoneTether>(std::move(setup));
+    }
+    iphone->want(host, hardware.card.status().state == CardShareState::Home ? library.card() : std::string());
+    return host ? iphone->state() : rhythmer::net::PhoneState::None;
 }
 
 // The audio device on the USB-C port while it is a USB host (an FM-1, say: audio and MIDI in one device; its MIDI ports
@@ -697,15 +877,28 @@ void RhythmerApp::service(Hardware& hardware) {
         library.service(hardware);
         store.service(hardware);
     }
-    // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead.
+    modules_service(hardware);
+    // POWER OFF on the Exit sheet, once the project is saved; if the MPC will not turn off, the stock app instead. A
+    // device whose power key asks (Ableton Move) is answered yes, and turns itself off.
     if (shell.powering_off() && !power_off_asked) {
         power_off_asked = true;
-        if (!request_power_off()) power_off_failed.store(true);
+        std::string why;
+        if (hardware.power.asks() ? !hardware.power.answer(true, why) : !request_power_off()) {
+            if (!why.empty()) std::cerr << "rhythmer: not turned off: " << why << '\n';
+            power_off_failed.store(true);
+        }
     }
-    // A short press of Power opens the Exit sheet.
+    // A short press of Power opens the Exit sheet (a device that asks: its question).
     uint64_t presses = hardware.power.presses();
-    if (power_known && presses > power_presses && !hardware.power.pressed()) shell.power_pressed();
+    if (power_known && presses > power_presses && !hardware.power.pressed()) shell.power_pressed(hardware.power.asks() && hardware.power.asking());
     if (!hardware.power.pressed()) { power_presses = presses; power_known = true; }
+    // The sheet let go without POWER OFF while the device still asks: no, it stays on.
+    const bool sheet = shell.exit_shown();
+    if (power_sheet_seen && !sheet && hardware.power.asking() && !shell.powering_off() && !shell.leaving()) {
+        std::string why;
+        hardware.power.answer(false, why);
+    }
+    power_sheet_seen = sheet;
     // Settings' Screen row: the backlight, as a share of its range (0: as the MPC had it). While the screensaver
     // shows, its second step, if that is lower (shell/screensaver.h).
     const unsigned screen = shell.screen();
@@ -732,7 +925,7 @@ bool RhythmerApp::warm_card(Hardware& hardware) {
         card_looked_at = now ? now : 1;
         std::string card;
         for (const auto& space : hardware.platform.storage())
-            if (space.path.rfind("/media/", 0) == 0) { card = space.path; break; }
+            if (rhythmer::card_mount(space.path)) { card = space.path; break; }
         if (card != card_warmed) { // a card found, another one, or the same one back
             card_warmed = card;
             card_warm_at = now;
@@ -748,6 +941,62 @@ bool RhythmerApp::warm_card(Hardware& hardware) {
     return card_warm.running() && now - card_warm_at < card_warm_patience_ms;
 }
 
+// Schwung's modules (schwung/mpc_device.h): the card's folder linked into their view while the card is home, let go
+// of while it is lent. Where they are kept on the card (Device::on_card: the MPC), Rhythmer's manager fetches and
+// installs them (schwung/manager.h), and takes the card up on its own thread, which shows it to modules too: a card
+// that comes shown to them before the manager uses it, one that goes let go of by the manager first, and a card not
+// read whole read again every few seconds there rather than at each pass here. Elsewhere, or if its thread would not
+// start, the view is given the card here, as before. Where the device names an interface a computer may share its
+// internet on (Device::shared_internet: the MPC's usb0), a lease is asked there (net/usb_lease.h) on its own thread,
+// and by the manager when a fetch finds no network; its name servers are shown to modules while it is held
+// (schwung::give_name_servers()). The plug-in store (store/store.h) is started, given the card and lent the internet
+// beside the manager.
+void RhythmerApp::modules_service(Hardware& hardware) {
+    const std::string top = hardware.card.status().state == CardShareState::Home ? library.card() : std::string();
+    if (!modules_tried && schwung::device().on_card) {
+        modules_tried = true;
+        modules.set_view([](const std::string& card) {
+            schwung::set_card(card);
+            return card.empty() ? std::string() : schwung::card_folder();
+        });
+        // Twenty seconds at the most: the router asked (three seconds), or a patient ask (three DISCOVERs two seconds
+        // apart), ends well before.
+        if (rhythmer::net::UsbLease* asked = usb_lease()) {
+            const auto internet = [this, asked](const std::atomic<bool>& stop) {
+                return machine.network_online.load(std::memory_order_relaxed) || asked->need(20000, stop); // an adapter's network needs no computer's
+            };
+            modules.set_network(internet);
+            plugin_store.set_network(internet);
+        }
+        web.use_manager(&modules); // the page's Get more tab: only here, where the modules are Rhythmer's to manage
+        web.use_store(&plugin_store);
+        modules.start(); // here, after keep_rest_off(): its thread starts where this one is kept
+        plugin_store.start();
+    }
+    if (modules.running()) modules.set_card(top);
+    else schwung::set_card(top);
+    if (plugin_store.running()) plugin_store.set_card(top);
+    if (lease) schwung::give_name_servers(lease->dns()); // the lease's names, for modules that look names up themselves
+    const bool modules_changed = modules.take_changed(), store_changed = plugin_store.take_changed(); // both taken
+    if (modules_changed || store_changed) plugins.card_changed(); // one installed, updated or removed: the rack looks again
+}
+
+// Lending waits for nothing of the card's own (a take or a render still writing refuses it): the manager's job on the
+// card ends instead, within a second (a wait for the network at once; a module's archive coming in removed, one half
+// unpacked finished or undone when the card is back), and the card is lent once nothing of the manager's is open on
+// it and modules no longer see it. Only here is it waited for: a card pulled is handed over without waiting
+// (modules_service()), and let go of on the manager's thread. The plug-in store lets go at the same time, and both are
+// waited for within the one time.
+bool RhythmerApp::modules_let_go() {
+    constexpr uint32_t most_ms = 10000;
+    const uint32_t start = now_ms();
+    if (plugin_store.running()) plugin_store.release_card(0); // told, not waited for yet
+    const bool modules_off = !modules.running() || modules.release_card(most_ms);
+    const uint32_t waited = std::min(now_ms() - start, most_ms);
+    const bool store_off = !plugin_store.running() || plugin_store.release_card(most_ms - waited);
+    return modules_off && store_off;
+}
+
 // SD card access (shell/card_access.h): what the shell asked, done through the
 // base's CardShare, and what came of it copied back for the shell.
 void RhythmerApp::card_access(Hardware& hardware) {
@@ -755,13 +1004,15 @@ void RhythmerApp::card_access(Hardware& hardware) {
     using rhythmer::CardRequest;
     auto& link = shell.card();
     auto& card = hardware.card;
-    switch (CardRequest(link.request.exchange(0))) {
+    const auto asked = CardRequest(link.request.exchange(0));
+    switch (asked) {
     case CardRequest::Lend:
         card_note = CardNote::None;
         card_warm.stop(); // nothing of Rhythmer's reads the card's device while it is lent
         if (gadget_mirror_live()) card_note = CardNote::Camera; // nothing let go: the camera would be unplugged under the computer
         else if (library.busy()) card_note = CardNote::Writing; // a take or a render still writes to it
         else if (!library.release_instruments()) card_note = CardNote::Failed;
+        else if (!modules_let_go()) card_note = CardNote::InUse; // the manager or the plug-in store not off the card within 10 s
         else if (!card.lend()) card_note = card.status().message == "no card" ? CardNote::NoCard
                                          : card.status().message == card_network_in_use ? CardNote::Network : CardNote::Failed;
         break;
@@ -770,6 +1021,7 @@ void RhythmerApp::card_access(Hardware& hardware) {
     default: break;
     }
     const auto& now = card.status();
+    const bool over = now.state == CardShareState::Home && (asked == CardRequest::Lend || now.returns != card_returns); // refused, or back
     if (now.state == CardShareState::Home && library.instruments_away()) library.restore_instruments(); // back, or never lent
     if (now.returns != card_returns) { // back: its projects and samples read again
         card_returns = now.returns;
@@ -792,6 +1044,7 @@ void RhythmerApp::card_access(Hardware& hardware) {
     link.locked.store(now.locked);
     link.note.store(uint8_t(note));
     link.returns.store(now.returns);
+    if (over) link.answers.fetch_add(1); // after the rest: the shell makes its takes and prints again
 }
 
 std::string RhythmerApp::status() const {
@@ -805,6 +1058,9 @@ std::string RhythmerApp::status() const {
          + " rhythmer_guard=" + std::to_string(host.guard_steals()) + "/" + std::to_string(host.guard_blocks()) // voices stolen / blocks eased
          + " rhythmer_update=" + std::to_string(int(const_cast<rhythmer::Shell&>(shell).updates().phase())) // UpdatePhase
          + " rhythmer_update_offer=" + std::to_string(int(update_offered.load()))
+         // The Move layer (rhythmer/move/): the last job it did, and the table's jobs it does not do yet.
+         + " rhythmer_move_job=" + move_layer.last_job() + " rhythmer_move_missing=" + std::to_string(move_layer.jobs_missing())
+         + " rhythmer_move_missing_last=" + move_layer.last_missing() + " rhythmer_move_bank=" + std::to_string(move_layer.bank()) + " rhythmer_exit=" + (shell.exit_shown() ? "1" : "0") + " rhythmer_voice=" + std::string(rhythmer::device_voice().state ? rhythmer::device_voice().state() : "none") + "/" + std::to_string(rhythmer::device_voice().said ? rhythmer::device_voice().said() : 0u) + " rhythmer_move_now=" + std::to_string(move_now_seen.load()) + " rhythmer_move_direct=" + std::to_string(host.notes_handed()) + "/" + std::to_string(host.handed_matched())
          + " " + shell.summary();
 }
 
@@ -874,7 +1130,7 @@ void RhythmerApp::card_update(Hardware& hardware) {
             if (status.state == "done" && sd_update::compare_versions(status.version, rhythmer::rhythmer_version()) == 0)
                 update_note = "Updated to " + status.version;
             else if (status.state == "failed" && !status.version.empty())
-                update_note = "Update to " + status.version + " failed";
+                update_note = "Update failed"; // N9-A: three words at most; the version is in the update log
             if (!status.state.empty()) std::remove(sd_update::status_path);
         }
     }
@@ -885,7 +1141,7 @@ void RhythmerApp::card_update(Hardware& hardware) {
     std::string card = update_override;
     if (card.empty())
         for (const auto& space : hardware.platform.storage())
-            if (space.path.rfind("/media/", 0) == 0) { card = space.path; break; }
+            if (rhythmer::card_mount(space.path)) { card = space.path; break; }
     const uint64_t returns = hardware.card.status().returns;
     if (card == update_card && returns == update_returns && !update_rescan) return;
     if (returns != update_returns) update_skip.clear(); // card returned from a computer: offer skipped zips again
@@ -920,11 +1176,43 @@ bool RhythmerApp::update_ready() {
     return !update_setup.key.empty() && std::filesystem::is_regular_file(update_setup.script, error);
 }
 
+// The computer's internet (Device::shared_internet: the MPC's usb0, net/usb_lease.h), made and started at the first
+// pass that asks, on the service thread after keep_rest_off() (its thread starts where this one is kept). The page is
+// told who may ask first, and before it opens (web_service()): the computer joined by the cable alone, whatever address
+// others on the computer's shared network may reach it at (the lease's, or one an earlier run left, until the lease's
+// first look takes it away). While the port is a USB host everyone is asked for the PIN instead, on the page and on
+// Screen Mirror (web_app.h asker_for()). The lease outlives the page.
+rhythmer::net::UsbLease* RhythmerApp::usb_lease() {
+    if (!lease)
+        if (const char* shared = schwung::device().shared_internet) {
+            lease = std::make_unique<rhythmer::net::UsbLease>(shared);
+            rhythmer::net::UsbLease* asked = lease.get();
+            const auto who = [this, asked](uint32_t from) {
+                const bool network = shell.context().usb_port().host() || machine.network_online.load(std::memory_order_relaxed);
+                return rhythmer::web::asker_for(from, network, [asked](uint32_t peer) {
+                    const rhythmer::net::Peer answer = asked->may_ask(peer);
+                    return answer == rhythmer::net::Peer::Yes        ? rhythmer::web::Asker::Yes
+                           : answer == rhythmer::net::Peer::Checking ? rhythmer::web::Asker::Checking
+                                                                    : rhythmer::web::Asker::No;
+                });
+            };
+            web.only_from(who);
+            web.use_access(&page_access);
+            set_mirror_access([this, who](uint32_t peer, const std::string& cookies) {
+                const rhythmer::web::Asker asker = who(peer);
+                return asker == rhythmer::web::Asker::Yes || (asker == rhythmer::web::Asker::Pin && page_access.known(cookies));
+            });
+            lease->start();
+        }
+    return lease.get();
+}
+
 // The web page (web/web_app.h): started with the first pass (every ten seconds again while the port will not open),
 // then told each pass what it shows. The card's folder is looked up once a second, and only while the card is home.
 void RhythmerApp::web_service(Hardware& hardware) {
     const uint32_t now = now_ms();
     if (!web_running && (!web_tried_at || now - web_tried_at >= 10000)) {
+        usb_lease(); // who may ask, before the page opens
         if (!web_tried_at) stop_stock_web_server();
         web_tried_at = now ? now : 1;
         std::string error;
@@ -938,7 +1226,7 @@ void RhythmerApp::web_service(Hardware& hardware) {
         web_card.clear();
         if (hardware.card.status().state == CardShareState::Home)
             for (const auto& space : hardware.platform.storage())
-                if (space.path.rfind("/media/", 0) == 0) { web_card = space.path; break; }
+                if (rhythmer::card_mount(space.path)) { web_card = space.path; break; }
     }
     auto& link = shell.updates();
     rhythmer::web::Facts facts;
@@ -953,7 +1241,9 @@ void RhythmerApp::web_service(Hardware& hardware) {
     facts.scans = update_scans;
     facts.card_free = machine.card_free.load(std::memory_order_relaxed);
     facts.card_total = machine.card_total.load(std::memory_order_relaxed);
-    facts.file_sharing = FileShareState(session().file_share.load()) == FileShareState::Serving;
+    facts.file_sharing = FileShareState(session().file_share.load()) == FileShareState::Serving
+                         && !shell.context().usb_port().host(); // on the computer's cable alone, never on an adapter's network
+    facts.card_lent = hardware.card.status().state != CardShareState::Home;
     auto mirror_state = MirrorState(session().mirror.state.load());
     if (session().mirror.network.load() && (mirror_state == MirrorState::Waiting || mirror_state == MirrorState::Streaming))
         facts.mirror_port = session().mirror.port.load();

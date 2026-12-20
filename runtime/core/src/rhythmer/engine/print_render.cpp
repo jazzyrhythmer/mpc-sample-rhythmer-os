@@ -34,8 +34,8 @@ PadAudio render_pad(EngineHost& host, unsigned track, unsigned pad, const PadSou
     const float rate = dsp::sample_rate();
     const unsigned B = EngineHost::block, t = track % track_count, k = pad % sampler_pads;
     const bool gate = sound.play == PadPlay::Gate;
-    const bool looping = sound.loop && !sound.cloud;          // kept as a loop
-    const bool endless = sound.cloud && sound.loop && !gate;  // a one shot's looping cloud: cut at cloud_hold
+    const bool looping = sound.loops() && !sound.cloud;          // kept as a loop
+    const bool endless = sound.cloud && sound.loops() && !gate;  // a one shot's looping cloud: cut at cloud_hold
     const bool cloud_held = sound.cloud && gate;              // Note On's cloud: let go at cloud_hold
     host.set_print_tap(t, false);
     host.watch_taps(int(t));
@@ -72,7 +72,9 @@ PadAudio render_pad(EngineHost& host, unsigned track, unsigned pad, const PadSou
                 if (followed < 0) followed = int64_t(tap.serial);
                 if (int64_t(tap.serial) != followed || !(tap.flags & tap::Wrapped) || turned >= turns.size()) continue;
                 // Frames of the file since it went round, over how fast it reads them: how far back in the block.
-                const double into = tap.step < 0 ? double(tap.to) - double(tap.at) : double(tap.at) - double(tap.loop_at);
+                const double leg = double(tap.to) - 1 - double(tap.loop_at);
+                const double into = tap.pong && tap.step < 0 ? 2 * leg - (double(tap.at) - double(tap.loop_at)) // it goes round at its loop point
+                                  : tap.step < 0 ? double(tap.to) - double(tap.at) : double(tap.at) - double(tap.loop_at);
                 const double back = std::clamp(into / std::max(1e-9, double(std::fabs(tap.step))), 0.0, double(B));
                 turns[turned++] = now - uint64_t(std::llround(back));
             }
@@ -199,6 +201,7 @@ NoteAudio render_note(EngineHost& host, unsigned track, uint8_t key, uint8_t vel
     const unsigned B = EngineHost::block;
     host.set_print_tap(track, tap == PrintTap::PostFx);
     std::vector<int32_t> out(B * 2);
+    host.leave_out_note_fx(true); // the key asked for, not what the track's MIDI FX make of it
     host.send({Command::Type::NoteOn, uint8_t(track), 0, key, int16_t(std::max<uint8_t>(velocity, 1))});
     const uint64_t quiet_frames = uint64_t(ring_quiet_seconds * rate);
     const uint64_t most = uint64_t(std::max(0.0f, most_tail) * rate);
@@ -239,6 +242,7 @@ NoteAudio render_note(EngineHost& host, unsigned track, uint8_t key, uint8_t vel
         if (done) break;
     }
     host.send({Command::Type::AllNotesOff, uint8_t(track)});
+    host.leave_out_note_fx(false);
     if (!a.error.empty()) return a;
     // Its quiet end cut off, with a few milliseconds' fade so it ends on silence.
     size_t keep = size_t(std::max<uint64_t>(std::min<uint64_t>(loud_until, a.left.size()), std::min<uint64_t>(hold, a.left.size())));
@@ -296,6 +300,7 @@ std::vector<float> render_notes(EngineHost& host, unsigned track, std::vector<Pr
                                 const std::function<bool()>& keep_going) {
     const unsigned B = EngineHost::block;
     host.set_print_tap(track, tap == PrintTap::PostFx);
+    host.leave_out_note_fx(true); // as render_note()
     std::stable_sort(notes.begin(), notes.end(), [](const ProbeNote& a, const ProbeNote& b) { return a.at < b.at; });
     std::vector<int32_t> out(B * 2);
     std::vector<float> x;
@@ -322,6 +327,7 @@ std::vector<float> render_notes(EngineHost& host, unsigned track, std::vector<Pr
         played += n;
     }
     host.send({Command::Type::AllNotesOff, uint8_t(track)});
+    host.leave_out_note_fx(false);
     return x;
 }
 

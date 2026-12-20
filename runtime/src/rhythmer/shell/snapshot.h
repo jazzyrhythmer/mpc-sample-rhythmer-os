@@ -3,6 +3,7 @@
 #pragma once
 #include "rhythmer/engine/looper.h"
 #include "rhythmer/model/project.h"
+#include "rhythmer/shell/note_picture.h"
 #include "rhythmer/shell/comp_trail.h"
 #include "rhythmer/shell/spectrum_view.h"
 #include "rhythmer/shell/context.h"
@@ -12,6 +13,7 @@
 #include "rhythmer/shell/project_store.h"
 #include "rhythmer/shell/sample_library.h"
 #include "rhythmer/plugin/plugin_rack.h"
+#include "rhythmer/schwung/manager_state.h"
 #include "rhythmer/shell/ui_state.h"
 #include <array>
 #include <cstdint>
@@ -41,8 +43,12 @@ struct Snapshot {
     uint32_t sent_seen = 0, whole_at = 0;
     bool whole = true;
     std::shared_ptr<const TakePeaks> audio_peaks; // freeze plan F3: the takes' overviews (Context::audio_peaks)
+    std::shared_ptr<const NotePicture> note_picture; // Record to notes: the take's clip, on Record after one
     std::shared_ptr<const JamList> jams;         // jam capture: the jams kept (Context::jam_view), for JAMS
     UiState ui;
+    std::vector<FindRow> find_rows; // FIND's rows in view (Context::find_rows), while it is open
+    std::vector<std::string> name_choices; // the Name sheet: the open word's readings (NameTyper::choices), in its letters' case
+    SaveFolders save_folders;       // SAVE AS: the folders on K3, while its sheet is open
     Project project;
     Pattern pattern;                         // the selected track's pattern playing
     std::array<bool, track_count> has_notes {}; // the playing pattern of each track holds notes
@@ -51,6 +57,9 @@ struct Snapshot {
     double preview_seconds=0;bool preview_complete=false;std::string preview_path;
     uint32_t position = 0;                   // where the selected track is in its pattern, ticks
     uint32_t pass = 0;                       // and its pattern's passes since it began (a kit lane's place, roadmap P1)
+    // Issue 179: the tracks whose mute Motion moved, and those it muted, a bit each; the rest are as set (track_muted()).
+    uint16_t mutes_moved = 0, mutes_on = 0;
+    bool track_muted(unsigned t) const { t %= track_count; return mutes_moved >> t & 1 ? (mutes_on >> t & 1) != 0 : project.tracks[t].mix.mute; }
     std::array<int, track_count> positions {}; // each track's, -1 none
     unsigned count_in = 0;                   // the Count-In's beat, 0 none
     unsigned tempo = 1200;                   // tenths of a BPM, as it plays (BPM per pattern or global, or MIDI clock in's)
@@ -58,6 +67,7 @@ struct Snapshot {
     bool following = false;                  // MIDI clock in leads the transport (parity phase 9)
     bool following_mtc = false;              // and MTC in (parity phase 9b)
     std::array<uint8_t, track_count> playing_patterns {};
+    uint32_t launches_waiting = 0; // EngineHost::launches_waiting()
     uint32_t ticks = 0;                      // ticks_per_quarter a quarter since Play
     bool song_playing = false;
     unsigned song_bar = 0;
@@ -69,6 +79,7 @@ struct Snapshot {
     std::array<PlayHead, HeadTrail::size> heads {};
     std::array<GrainPlace, GrainTrail::size> grains {}; // a cloud's grains heard now, and the marks of those just gone
     float compression = 0;                   // dB the master compressor takes off now (parity phase 7)
+    float main_volume = 0;                   // the main volume's gain now (Shell::volume()), after the master strip
     std::array<CompColumn, comp_columns> comp_trail {}; // what it heard and took off, a column every comp_column_ms, oldest first
     // The mixer (docs/MIXER_PLAN.md): each strip's meter by strip number (each side's peak after its level, pan and
     // mute; its compressor's gain reduction, dB), and the selected track's strip's level and reduction over time.
@@ -114,6 +125,7 @@ struct Snapshot {
     std::string files_folder;          // the folder listed (empty: the internal drive's categories)
     bool files_top = true;             // nothing above it (B1 has no job)
     PluginRack::View plugins;          // the PLUG-INS picker: the folder listed
+    std::shared_ptr<const schwung::ManagerState> modules; // GET MORE: the catalog it shows (Context::catalog_view()), null none
     PluginPrograms presets;            // PRESETS: the plug-in's programs
     std::vector<std::string> own_sounds; // SOUNDS: the names of the track's engine's sounds of one's own (sound_name())
     std::shared_ptr<const PluginSkin> plugin_skin; // the plug-in in the panel's skin (plugin/plugin_skin.h), null none
@@ -163,6 +175,9 @@ struct Snapshot {
         std::vector<std::string> usb_cards;  // the USB DEVICE page: the USB audio devices' names
         unsigned usb_card_rate = 0;          // the one in use: its stream's rate (0 not streaming)
         bool usb_card_in = false, usb_card_out = false; // it records, it plays
+        std::string network;                 // SYSTEM, NETWORK: how the USB Ethernet adapter or the iPhone is doing (net/adapter.h network_words())
+        bool network_online = false;         // it is online: `network` is its address
+        std::string network_pin;             // what the web page asks a device on that network for (net/page_access.h)
         float usb_in_peak = 0, usb_out_peak = 0; // since the last frame: what it sent (after IN GAIN), what it was sent
     } machine;
     std::array<float, modulator_count> mod_values {}; // roadmap P4: each modulator's value now (EngineHost::modulator_value)

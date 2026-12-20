@@ -33,6 +33,7 @@ struct PrintRecord {
     uint32_t frames = 0;   // the file's, at `rate`
     uint32_t pass = 0;     // one pass of the pattern, in 44.1 kHz frames as the project counts (Ring: the file runs on past it)
     uint64_t hash = 0;     // print_hash() of what made it
+    uint64_t sound = 0;    // print_sound_hash() of it; 0: not known (a print of an older build, or a sample not read)
     std::string file;      // its name in the Prints folder
     // A kit's pads' own sends (PadSound::sends), a bit a bus: the file holds, after the print's two channels, a pair
     // for each of these buses in order, what the pads send into it as they leave their chains (before the track's
@@ -41,7 +42,7 @@ struct PrintRecord {
     unsigned channels() const { unsigned n = 2; for (unsigned b = 0; b < 4; ++b) n += (sends >> b) & 1 ? 2 : 0; return n; }
     bool operator==(const PrintRecord& o) const {
         return track == o.track && pattern == o.pattern && tap == o.tap && tail == o.tail && rate == o.rate && frames == o.frames &&
-               pass == o.pass && hash == o.hash && file == o.file && sends == o.sends;
+               pass == o.pass && hash == o.hash && sound == o.sound && file == o.file && sends == o.sends;
     }
 };
 // The buses a print of `track` carries pad sends for: those a used pad of a kit sends into (bit a bus); 0 otherwise.
@@ -99,6 +100,15 @@ Mix print_mix(const Track& track);
 // count), with its tap, tail and the device's rate. 64-bit FNV-1a over the project file save_project() writes of them.
 uint64_t print_hash(const Project& project, const PatternBank& bank, const std::array<std::vector<uint8_t>, max_plugins>& states,
                     PrintTap tap, PrintTail tail, unsigned rate);
+// The same with each sample as what it sounds like (`sounds`, a slot each: a hash of its audio) in place of where its
+// file is: a save copies a project's samples into its own folder, and a rename moves that folder. An instrument, which is
+// never copied, goes by its path. 0 when the sound of a sample it plays is not known (0).
+uint64_t print_sound_hash(const Project& project, const PatternBank& bank, const std::array<std::vector<uint8_t>, max_plugins>& states,
+                          PrintTap tap, PrintTail tail, unsigned rate, const std::array<uint64_t, sample_slots>& sounds);
+// Whether the print `known` is one of what `now` is to print (its `hash`, and its `sound` where known).
+inline bool print_stands(const PrintRecord& known, const PrintRecord& now) {
+    return known.file == now.file && known.sends == now.sends && (known.hash == now.hash || (known.sound && known.sound == now.sound));
+}
 
 // The folder beside a project file that holds its prints ("" without a file), and a print's file name in it.
 std::string prints_folder(const std::string& project_path);

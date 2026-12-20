@@ -18,7 +18,7 @@
 //   speed, each from its own tempo worked out from its length as bars.
 // CLOUD (10 of 10): pads as clouds of grains while held: K1 where, K2 grain
 //   size, K3 grains a second; row 2 scan, spread and Cloud on or off.
-// LAYERS (roadmap P3, after Trim in B1's group): the pad's four layers; K1 the
+// LAYERS (roadmap P3, after Trim in B1's group): the pad's layers; K1 the
 //   layer in hand, K2 / K3 its velocities; Shift + K1 Velocity, Cycle or
 //   Random, Shift + K2 / K3 the layer's tune and level; Shift + B1 LOAD onto
 //   it from Samples, Shift + B2 CLEAR it.

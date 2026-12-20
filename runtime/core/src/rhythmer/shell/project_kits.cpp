@@ -27,6 +27,7 @@ int kit_track(const Project& from) {
 KitImport import_kit(const Project& from, unsigned track, Track& into, const std::function<int(const SampleRef&)>& slot_for) {
     KitImport result;
     const auto& src = from.tracks[track % track_count];
+    if (into.engine != EngineKind::Sampler) into.note_fx = {}; // as load_sound()
     into.engine = EngineKind::Sampler;into.break_bars=src.break_bars;
     into.mods=src.mods;into.layout=PadLayout::Drums;
     into.preset = src.preset;
@@ -43,7 +44,7 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
             unsigned s = pad.sample % sample_slots;
             if (mapped[s] == -2) mapped[s] = from.samples[s].used() ? slot_for(from.samples[s]) : -1;
             if (mapped[s] < 0) { pad = PadSound {}; into.pad_fx.at[n] = Chain {{}, pad_slots}; ++result.missing; }
-            else { pad.sample = uint16_t(mapped[s]); ++result.pads; }
+            else { pad.renumber(uint16_t(mapped[s])); ++result.pads; }
         }
         for (auto& l : pad.layers) { // its layers' files too (roadmap P3); a layer without a slot is left out
             if (!l.used()) continue;
@@ -54,6 +55,7 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
         }
         into.pads[n] = pad;
     }
+    result.loaded.set();
     return result;
 }
 
@@ -69,7 +71,7 @@ KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const st
             unsigned s = pad.sample % mapped.size();
             if (mapped[s] == -2) mapped[s] = from.samples[s].used() ? slot_for(from.samples[s]) : -1;
             if (mapped[s] < 0) { pad = PadSound {}; ++result.missing; }
-            else { pad.sample = uint16_t(mapped[s]); ++result.pads; }
+            else { pad.renumber(uint16_t(mapped[s])); ++result.pads; }
         }
         for (auto& l : pad.layers) { // layers (roadmap P3)
             if (!l.used()) continue;
@@ -82,6 +84,7 @@ KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const st
         into.pads[n] = pad;
         into.pad_fx.at[n] = chain;
         into.set_pad_muted(n, false);
+        result.loaded.set(n);
     }
     return result;
 }
@@ -114,6 +117,7 @@ KitImport import_kit_bank(const Project& from, unsigned track, unsigned from_ban
         into.pads[to] = pad;
         into.pad_fx.at[to] = src.pad_fx.at[n];
         into.set_pad_muted(to, false);
+        result.loaded.set(to);
         ++result.pads;
     }
     into.drop_stale_trims();
@@ -135,11 +139,11 @@ KitImport import_banks(const BankSet& from, const std::array<int8_t, sampler_ban
         const BankFile* bank = nullptr;
         for (const auto& e : from.banks) if (e.from == want) { bank = &e.bank; break; }
         if (!bank) {
-            if (whole) import_bank(BankFile {}, b, into, slot_for); // a bank the file does not hold: emptied
+            if (whole) result.loaded |= import_bank(BankFile {}, b, into, slot_for).loaded; // a bank the file does not hold: emptied
             continue;
         }
         auto r = import_bank(*bank, b, into, slot_for);
-        result.pads += r.pads; result.missing += r.missing;
+        result.pads += r.pads; result.missing += r.missing; result.loaded |= r.loaded;
     }
     into.drop_stale_trims();
     return result;

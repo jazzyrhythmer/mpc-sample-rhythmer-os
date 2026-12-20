@@ -11,6 +11,7 @@
 #include "rhythmer/engine/take_recorder.h"
 #include "rhythmer/shell/context.h"
 #include "rhythmer/shell/looper_jobs.h"
+#include "rhythmer/shell/project_store.h"
 #include "rhythmer/shell/sample_library.h"
 #include <algorithm>
 #include <cmath>
@@ -23,13 +24,18 @@ namespace {
 constexpr unsigned hold_passes = 600; // service passes a loop may stay busy before a job gives up on it (a few seconds)
 
 // A loop's frames at `rate` in the project's 44.1 kHz frames, and back.
-uint32_t to_model(uint32_t frames, unsigned rate) { return uint32_t((uint64_t(frames) * 44100 + rate / 2) / std::max(1u, rate)); }
-uint32_t from_model(uint32_t frames, unsigned rate) { return uint32_t((uint64_t(frames) * rate + 22050) / 44100); }
+uint32_t to_model(uint32_t frames, unsigned rate) { return uint32_t((uint64_t(frames) * uint32_t(dsp::model_rate) + rate / 2) / std::max(1u, rate)); }
+uint32_t from_model(uint32_t frames, unsigned rate) { return uint32_t((uint64_t(frames) * rate + uint32_t(dsp::model_rate) / 2) / uint32_t(dsp::model_rate)); }
 
 std::string loop_dir(const std::string& project_path) {
     if (project_path.empty()) return {};
     fs::path p(project_path);
     return (p.parent_path() / (p.stem().string() + " Loops")).string();
+}
+// The loops' folder wherever the project of `path` is when asked: a file renamed or moved takes its folder with it.
+std::function<std::string()> loop_dir_now(Context& c, const std::string& path) {
+    if (!c.store) return [path] { return loop_dir(path); };
+    return [project = c.store->where(path)] { return loop_dir(project()); };
 }
 std::string loop_file(const std::string& dir, unsigned loop) { return dir + "/Loop " + std::to_string(loop + 1) + ".wav"; }
 } // namespace
@@ -39,16 +45,21 @@ void commit_loop(Context& c, unsigned loop, bool note) {
     auto& t = c.track();
     auto v = c.host.looper().view(loop);
     std::string name = "L" + std::to_string(loop + 1);
-    if (t.engine != EngineKind::Sampler) { c.notice("Commit: pick a kit track"); return; }
-    if (!v.length || (v.state != Looper::State::Playing && v.state != Looper::State::Stopped)) { c.notice(name + ": nothing to commit now"); return; }
+    if (t.is_audio()) { // D13-A: the pattern's take (shell/audio_jobs.cpp); + NOTE has no note to add there
+        if (note) c.notice(ui::Icon::Ban, "Kit tracks only");
+        else c.commit_loop_take(loop);
+        return;
+    }
+    if (t.engine != EngineKind::Sampler) { c.notice(ui::Icon::Ban, "Kit or audio"); return; }
+    if (!v.length || (v.state != Looper::State::Playing && v.state != Looper::State::Stopped)) { c.notice(ui::Icon::Ban, "Nothing to commit"); return; }
     if (!c.library) return;
     // Without a card a pad's sample is kept in memory, 60 s at most; with one, a long loop is written and played from it.
-    if (c.library->root().empty() && to_model(v.length, v.rate) > TakeRecorder::max_frames) { c.notice(name + ": too long for a pad"); return; }
+    if (c.library->root().empty() && to_model(v.length, v.rate) > TakeRecorder::max_frames) { c.notice(ui::Icon::Ban, name + " too long"); return; }
     int kit = c.next_empty_pad(t.last_pad);
-    if (kit < 0) { c.notice("No empty pad"); return; }
+    if (kit < 0) { c.notice(ui::Icon::Ban, "No empty pad"); return; }
     int slot = c.hold_file(name + " Loop", c.ui.track, kit, 1);
-    if (slot < 0) { c.notice("Commit: samples full"); return; }
-    if (!c.library->commit_loop({uint16_t(slot), uint8_t(loop)})) { c.drop_file(slot); c.notice("Commit: busy"); return; }
+    if (slot < 0) { c.notice(ui::Icon::Wav, "Samples full"); return; }
+    if (!c.library->commit_loop({uint16_t(slot), uint8_t(loop)})) { c.drop_file(slot); c.notice(ui::Icon::Ban, "Busy"); return; }
     if (note) { // one note at bar 1, as long as the loop (the pattern made long enough), and the loop stops: the pad plays it now
         unsigned ticks = unsigned(std::max(1.0, std::round(v.ticks)));
         unsigned bar = c.project.bar_ticks();
@@ -63,7 +74,7 @@ void commit_loop(Context& c, unsigned loop, bool note) {
         });
         looper_do(c, looper::Do::Halt, loop);
     }
-    c.notice(name + " to " + std::string(1, char('A' + kit / 16)) + (kit % 16 + 1 < 10 ? "0" : "") + std::to_string(kit % 16 + 1));
+    c.notice(ui::Icon::Check, name + " to " + std::string(1, char('A' + kit / 16)) + (kit % 16 + 1 < 10 ? "0" : "") + std::to_string(kit % 16 + 1));
 }
 
 // The project's loops beside its file, as they are now; the loops with nothing lose their old file.
@@ -81,7 +92,7 @@ void save_loop_files(Context& c, const std::string& path) {
     std::error_code error;
     if (!mask && !fs::exists(loop_dir(path), error)) return; // nothing now, nothing before
     SampleLibrary::LoopFiles job;
-    job.save = true; job.dir = loop_dir(path); job.mask = mask; job.loops = lp.loops;
+    job.save = true; job.dir = loop_dir_now(c, path); job.mask = mask; job.loops = lp.loops;
     c.library->loop_files(std::move(job));
 }
 
@@ -92,7 +103,7 @@ void load_loop_files(Context& c, const std::string& path) {
     for (unsigned n = 0; n < loop_tracks; ++n) if (lp.on && lp.loops[n].frames) mask |= uint8_t(1u << n);
     if (!mask || !c.library || path.empty()) return;
     SampleLibrary::LoopFiles job;
-    job.save = false; job.dir = loop_dir(path); job.mask = mask; job.loops = lp.loops;
+    job.save = false; job.dir = loop_dir_now(c, path); job.mask = mask; job.loops = lp.loops;
     c.library->loop_files(std::move(job));
 }
 
@@ -112,7 +123,29 @@ void SampleLibrary::loop_service() {
     if (!committing.on && commits.pop(committing.job)) { committing.on = true; committing.passes = 0; }
     if (committing.on) {
         unsigned loop = committing.job.loop % loop_tracks;
-        if (looper.hold(loop)) {
+        const bool copy = committing.job.slot == copy_slot; // D13-A: for an audio track's take, not a pad
+        if (copy && looper.hold(loop)) {
+            auto v = looper.view(loop);
+            uint32_t frames = std::min<uint32_t>(v.length, looper.held_frames(loop));
+            LoopCopy out;
+            out.loop = uint8_t(loop); out.rate = v.rate;
+            out.left.assign(looper.held_left(loop), looper.held_left(loop) + frames);
+            out.right.assign(looper.held_right(loop), looper.held_right(loop) + frames);
+            looper.release(loop);
+            committing.on = false;
+            if (!frames) out.error = "Loop empty"; // the notice's words (Context::loop_take_tick)
+            std::lock_guard<std::mutex> guard(loop_lock);
+            loop_copies.push_back(std::move(out));
+        } else if (copy) {
+            if (++committing.passes > hold_passes) {
+                looper.release(loop);
+                committing.on = false;
+                LoopCopy out;
+                out.loop = uint8_t(loop); out.error = "Loop busy";
+                std::lock_guard<std::mutex> guard(loop_lock);
+                loop_copies.push_back(std::move(out));
+            }
+        } else if (looper.hold(loop)) {
             auto v = looper.view(loop);
             uint32_t frames = std::min<uint32_t>(v.length, looper.held_frames(loop));
             auto data = std::make_unique<SampleData>();
@@ -122,11 +155,11 @@ void SampleLibrary::loop_service() {
             committing.on = false;
             std::string stem = "L" + std::to_string(loop + 1) + " Loop";
             if (frames) land(committing.job.slot, std::move(data), v.rate, "Looper", stem.c_str(), "Commit"); // at its own rate
-            else finish("Commit: nothing there", int(committing.job.slot));
+            else finish("Loop empty", int(committing.job.slot));
         } else if (++committing.passes > hold_passes) {
             looper.release(loop);
             committing.on = false;
-            finish("Commit: the loop is busy", int(committing.job.slot));
+            finish("Loop busy", int(committing.job.slot));
         }
     }
     // A project's loops, one loop at a time.
@@ -138,10 +171,11 @@ void SampleLibrary::loop_service() {
         loop_job_on = true; loop_at = 0; loop_passes = 0;
     }
     std::error_code error;
+    const std::string dir = loop_job.dir();
     while (loop_at < loop_tracks) {
         unsigned n = loop_at;
         bool wanted = (loop_job.mask >> n) & 1;
-        std::string file = loop_file(loop_job.dir, n);
+        std::string file = loop_file(dir, n);
         if (!loop_job.save) { // read it back: into a buffer of the Looper's own, handed over whole
             if (wanted) {
                 SampleData data;
@@ -164,7 +198,7 @@ void SampleLibrary::loop_service() {
                     item.stopped = loop_job.loops[n].stopped;
                     if (!looper.give_load(item)) { delete buffer; return; } // full: again next pass
                 } else {
-                    finish("L" + std::to_string(n + 1) + ": file missing");
+                    finish("L" + std::to_string(n + 1) + " file missing");
                 }
             }
             ++loop_at;
@@ -181,7 +215,7 @@ void SampleLibrary::loop_service() {
         adopt(data, std::vector<float>(looper.held_left(n), looper.held_left(n) + frames),
               std::vector<float>(looper.held_right(n), looper.held_right(n) + frames), v.rate);
         looper.release(n);
-        fs::create_directories(loop_job.dir, error);
+        std::filesystem::create_directories(dir, error);
         auto failed = write_wav(file + ".new", data); // at the loop's own rate
         if (failed.empty()) fs::rename(file + ".new", file, error);
         if (!failed.empty() || error) {++loop_save_failures;finish("L" + std::to_string(n + 1) + ": not saved");}
@@ -190,7 +224,7 @@ void SampleLibrary::loop_service() {
     }
     if (loop_job.save) { // no loops left: no folder either
         bool any = loop_job.mask != 0;
-        if (!any) fs::remove(loop_job.dir, error);
+        if (!any) fs::remove(dir, error);
     }
     loop_job_on = false;
 }

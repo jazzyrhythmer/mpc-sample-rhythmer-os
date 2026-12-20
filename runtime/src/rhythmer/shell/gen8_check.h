@@ -23,7 +23,9 @@
 namespace rhythmer {
 #include "rhythmer/shell/upstream_check.inc"
 inline int gen_failure(int code,int line){std::fprintf(stderr,"GEN CHECK failure=%d line=%d\n",code,line);return code;}
+#include "rhythmer/shell/performance_check.inc"
 inline int gen8_shell_check(const std::function<void(Shell&,const std::string&)>& capture = {}) {
+    if(int result=performance_shell_check())return gen_failure(result,__LINE__);
     if(int result=upstream_shell_check()){std::fprintf(stderr,"UPSTREAM shell failure %d\n",result);return 120+result;}
     auto host_owner=std::make_unique<EngineHost>();auto& host=*host_owner;
     auto shell_owner=std::make_unique<Shell>(host);auto& shell=*shell_owner;auto& c=shell.context();
@@ -243,14 +245,14 @@ inline int gen8_shell_check(const std::function<void(Shell&,const std::string&)>
                     auto programs=rack.programs(entry);size_t longest=0;
                     for(size_t i=1;i<programs.list.size();++i)if(programs.list[i].name.size()>programs.list[longest].name.size())longest=i;
                     if(!programs.list.empty()){
-                        c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(int(longest));rack.states();
+                        c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(int(longest), entry);rack.states();
                         c.ui.page=PageId::Stage;stage_go(c.ui,EngineKind::Plugin,StageKind::PluginSound);c.refresh_plugin_panel(entry);
                         capture(shell,file.name+"-longest-preset-home");c.open_plugin_presets(entry);capture(shell,file.name+"-longest-preset-list");
                     }
                     if(kit_mode){
                         unsigned pads=0;
                         for(int program=0;program<69;++program){
-                            c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(program);rack.states();
+                            c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(program, entry);rack.states();
                             c.ui.page=PageId::Stage;stage_go(c.ui,EngineKind::Plugin,StageKind::PluginSound);c.refresh_plugin_panel(entry);
                             capture(shell,"Kit-"+std::to_string(program)+"-home");
                             for(int pad=0;pad<16;++pad){

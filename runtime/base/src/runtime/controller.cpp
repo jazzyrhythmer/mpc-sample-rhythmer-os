@@ -148,6 +148,18 @@ void Controller::run_midi(Session& session) {
             midi.read([&](const MidiPortInfo& port, const MidiPacket& packet) {
                 midi_packet(session, port, packet, Clock::now() < syncing_until);
             });
+            midi.read_gamepad([&](const GamepadEvent& event) { ++session.hardware_events; gamepad_event(session, event); });
+            GamepadEvent asked; // the `gamepad` command's, as if by hand
+            for (unsigned n = 0; n < 32 && gamepad_requests.pop(asked); ++n) {
+                asked.timestamp_ns = monotonic_ns(); ++session.synthetic_events;
+                gamepad_event(session, asked);
+            }
+            midi.read_move([&](const MoveInput& event) { ++session.hardware_events; move_event(session, event); });
+            MoveInput pressed; // the `move` command's, as if by hand
+            for (unsigned n = 0; n < 32 && move_requests.pop(pressed); ++n) {
+                pressed.timestamp_ns = monotonic_ns(); ++session.synthetic_events;
+                move_event(session, pressed);
+            }
             auto now = Clock::now();
             if (now >= scan) {
                 if (midi.rescan()) app.midi_lost();
@@ -176,6 +188,10 @@ void Controller::run_midi(Session& session) {
             if (now >= lights_due) {
                 app.lights(lights, now);
                 lights.update(send_surface, 48);
+                if (midi.has_move()) {
+                    app.move_lights(move_lights, now);
+                    midi.send_move_lights(move_lights, now);
+                }
                 lights_due = now + std::chrono::milliseconds(5);
             }
             midi.flush();
@@ -189,10 +205,26 @@ void Controller::run_midi(Session& session) {
         // Leave the surface dark for the next app rather than frozen mid-frame.
         lights.release();
         lights.update(send_surface, 64);
+        if (midi.has_move() && move_lights.lit()) { // the Move's lights the app set, off
+            move_lights.all_off();
+            midi.send_move_lights(move_lights, Clock::now());
+        }
         midi.flush();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n'; session.failed.store(true); session.running.store(false);
     }
+}
+
+// MIDI thread. A game controller's key or stick, to the app.
+void Controller::gamepad_event(Session& session, const GamepadEvent& event) {
+    ++session.gamepad_events;
+    app.gamepad(event);
+}
+
+// MIDI thread. One of Ableton Move's controls, to the app.
+void Controller::move_event(Session& session, const MoveInput& event) {
+    ++session.move_events;
+    app.move_input(event);
 }
 
 void Controller::Output::refresh() {

@@ -3,6 +3,7 @@
 #pragma once
 #include "rhythmer/model/project.h"
 #include "rhythmer/shell/ui_state.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -39,16 +40,19 @@ struct Binding {
         ChordType, ChordVoicing, ChordInvert, // Chord
         PadFine, PadPlayMode, PadGroup, PadReverse, PadAttack, PadDecay, PadRelease, PadSustain, // sampler pages
         PunchDepth, PunchSnap, PunchTail,          // Punch
+        StemsMake,                                 // the STEMS sheet: what the job makes (issue 144)
+        NameFolder,                                // ... and the folder SAVE AS saves into (issue 168)
         NameSuggest, NameChar,                     // the Name sheet
         Transpose,                                 // Keys, Shift + K3: the pads by semitones
         EventVelocity, EventLength,                // Step Edit: the selected event (length in steps of Q)
         EventChance,                               // Roll, K3: the note in focus, percent
         // Sample Mode (parity phase 4), the last pad hit; TrimZoom's id is the handle it closes in on (0 start, 1 end, 2 loop)
-        PadLoopPoint, PadLoop, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
+        PadLoopPoint, PadLoop /* id 1: 0-3, LoopWay */, PadMono, PadLink, PadOffset, PadVelSense, PadDecayFrom,
         PadFilterType, PadCutoff, PadResonance, PadFAttack, PadFDecay, PadFSustain, PadFRelease, PadFAmount,
         PadWarp, PadBeats,                         // PadWarp: 0 Off, 1..151 50..200 %, 152 Seq
         ChopEnd, ChopZoom,                         // Chop (parity phase 5): K2 the slice's end (ms); Shift + K1 / K2 zoom (id 0 start, 1 end)
         RecSource,                                 // Record and Input Config (parity phase 6): index into input_choices()
+        NoteSound, NotePlay, NoteBends, NoteRange, NoteSensitivity, // Record to notes (UiState::note_knobs)
         RecTap,                                    // Shift + K1 there, the Track source: 0 Pre FX, 1 Post FX
         KnobParam,                                 // Knob FX (parity phase 7), id: the effect's parameter 0..5
         CompAttack, CompRelease, CompAmount, CompBoost, // the master compressor (parity phase 7)
@@ -65,6 +69,10 @@ struct Binding {
         // shares; on MIX the loop track's strip (id: the loop).
         LoopPick, LoopLength, LoopLevel, LoopFeedback, LoopQuantize, LoopThen, LoopPan, LoopSend, LoopBus,
         PluginParam,                               // a plug-in's parameter (docs/RHYTHMER.md), id: plugin_binding(), 0..plugin_param_max
+        // A knob of a plug-in's own page that is none of its parameters (a Schwung module's list, file list, drawn
+        // page: plugin/plugin_screen.h ScreenKnobs), turned by the pot's detents (Context::plugin_screen_pot()); never
+        // applied as a value. id: plugin_binding(entry, plugin_screen_slot + k).
+        PluginTurn,
         // Ratchets (roadmap P1), on the TRIG row of Steps (B1 again) and Roll (B2 again): Steps' step in hand (on a
         // kit its lane's notes), Roll's note in focus; the pitch ramp a kit pad's (Shift + K2).
         StepRatchet, StepRamp, StepPitchRamp, EventRatchet, EventRamp, EventPitchRamp,
@@ -130,8 +138,9 @@ struct Binding {
         // WARP (B1's third page): K1 0 Off, 1 Stretch, 2 Repitch; K2 the tempo it was recorded at (tenths of a BPM); K3
         // its semitones, Shift + K3 its cents (Stretch moves its pitch by them).
         RegionWarp, RegionBpm, RegionSemi, RegionFine,
-        SceneColour, // Patterns' SEQUENCE K2 (issue 19): the sequence in view's colour, 0 none, 1-16 a track colour
+        SceneColour, // Patterns' SCENE K2 (issue 19): the sequence in view's colour, 0 none, 1-16 a track colour
         JamFrom, JamTo, // JAMS on Song (shell/jam_jobs.cpp): the first and last bar of the picked jam to play or take
+        TrackMute, // issue 179, Motion's card of the track's own mute lane
         PadMute, // issue 32, Motion's card of a kit pad's mute lane: pad id muted (1) or not, as Mute + pad
         // The mixer (docs/MIXER_PLAN.md): one value of a strip, id = strip number << 8 | StripPart (model/strip.h); a
         // track's output, id the track, 0 the master or out_sub(s); a submix's level, pan or send, id = submix << 8 |
@@ -142,7 +151,7 @@ struct Binding {
         InputMonitor, InputWet,
         PadOut, // Stage's SENDS on a kit, Shift + K2: the last pad's output (PadSound::out), 0 the kit, 1-8 a submix
         // Samples' trim sheet (shell/browse_trim.h): the file under the cursor's START and END in frames (id 1: not read
-        // yet, the card shows no value), Shift + K2 / K3 its zoom 0..100 (id 0 at START, 1 at END).
+        // yet, the card shows no value), Shift + K1 / K2 its zoom 0..100 (id 0 at START, 1 at END).
         BrowseStart, BrowseEnd, BrowseZoom,
         PreviewLevel, // the browser's preview level (Settings::preview_level), the fader's job on Samples
         // Motion's cards (K1-K3 on its three lanes, motion_lanes()): lane `id`, shown and turned as the lane's own card
@@ -158,6 +167,7 @@ struct Binding {
         // time signature, one of the stock app's thirteen (model/project.h stock_signatures); RT Swing 0-100 %.
         StockLength, StockBars, StockDivision, StockSignature, RtSwing,
         RollZoom, // Roll's Shift + K3: the view's width, a stop of roll_zoom_stops() (shell/roll.h)
+        NoteFxValue, // MIDI FX: a value of an effect on the selected track, id note_fx_binding() (shell/note_fx_view.h). The last: key() checks it
     };
     Kind kind = Kind::None;
     int32_t id = 0;      // Param: the parameter
@@ -165,7 +175,9 @@ struct Binding {
     // Which control this is, for pickup; a song clip's index may move as clips change, so it is left out.
     uint32_t key(unsigned track) const {
         bool clip = kind == Kind::SongPattern || kind == Kind::SongLength;
-        return uint32_t(kind) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | track;
+        // The kind's low eight bits at the top, its next four over the track's: never kept in a file, so free to change.
+        static_assert(unsigned(Kind::NoteFxValue) < 4096 && track_count <= 16, "a kind and a track have their own bits in a key");
+        return uint32_t(uint8_t(kind)) << 24 | uint32_t(clip ? 0 : uint16_t(id)) << 8 | (uint32_t(kind) >> 8) << 4 | track;
     }
     bool bound() const { return kind != Kind::None && max > min; }
     float fraction() const { return max > min ? float(value - min) / float(max - min) : 0; }
@@ -189,6 +201,11 @@ Binding stock_card(const Track& track, const Binding& b);
 // turns that one instead, as on the MPC; the card shows a Shift mark.
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> page_bindings(const Project& project, const UiState& ui, const Pattern& pattern, bool shift);
+// Stage's PLAY page of a kit pad on a device with eight knobs (rhythmer/move/): all it has, a knob each: Mono, mute group,
+// offset, Pad Link, Note On, Reverse, the loop (Off, On, Ping-pong, Quantum) and its crossfade. `on` false on any other
+// page, with no sample, a step held (its locks) or Knob FX holding the knobs: the cards then.
+struct PlayKnobs { bool on = false; std::array<Binding, 8> knobs {}; };
+PlayKnobs pad_play_knobs(const Project& project, const UiState& ui);
 // The page's own cards, and its Shift row (unbound where a card has none).
 std::array<Binding, 3> base_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
 std::array<Binding, 3> shift_bindings(const Project& project, const UiState& ui, const Pattern& pattern);
@@ -258,6 +275,26 @@ inline Binding strip_card(unsigned n, StripPart part, const Strip& s) {
 }
 // The chain a page shows: the selected track's, its bus's, or the master's.
 unsigned page_chain(const Project& project, const UiState& ui);
+// One FX map on every door to a chain ((b) step 6, as the mixer's FX block since 2026-11-24): the chain whose effect in
+// hand the page in view shows, -1 none. The mixer's FX block (its channel's), a chain page (Rack, Bus, Master, a kit's
+// PadFx), Stage's FX (the track's; a kit's last pad's). None while the picker is up. On each, Minus / Plus the effect
+// before or after (fx_door_step), a MUTE tap switches it off or on, Push edits it, ERASE takes it out.
+int fx_door_chain(const Project& project, const UiState& ui);
+// Minus / Plus on a door: the effect before or after in chain `n`, the open slot (the plus) after the last.
+inline void fx_door_step(UiState& ui, const Chain& chain, unsigned n, int way) {
+    const unsigned at = UiState::cursor_of(n), last = std::min<unsigned>(chain.count(), chain.size - 1);
+    ui.fx_cursor[at] = uint8_t(std::clamp(int(std::min<unsigned>(ui.fx_cursor[at], last)) + way, 0, int(last)));
+    ui.fx_row[at] = 0;
+}
+// The effect in hand's three on K1-K3 on any door, its FX page's row (fx_row); `shift_row` its other one. A plug-in's
+// own three (none on Shift); none on the plus.
+std::array<Binding, 3> door_effect_cards(const Project& project, const UiState& ui, unsigned chain, bool shift_row);
+// A plug-in's row of three, as the shell last read it into the panel (plugin/plugin_panel.h), or the three its own
+// screen names; none while another plug-in's panel is up or it is still loading.
+std::array<Binding, 3> plugin_cards(const UiState& ui, unsigned entry);
+// The parameter a knob position of an effect holds (row * 3 + knob): as stored, but the Compressor's knobs keep the
+// mixer strip COMP's order ((b) step 7): THRESH, RATIO, ATTACK; Shift RELEASE, MIX, MAKEUP (KEY its own row after).
+unsigned fx_knob_param(uint8_t kind, unsigned position);
 // Patterns' K1: lengths in bars, as on the MPC: every bar to 16 (issue 52: 3, 5, 7 ..), then longer steps to 128 so
 // the pot's travel still finds each; Shift + K1 in sixteenths, 1 to pattern_step_max (issue 27: 5/16 against a
 // 16-step pattern on another track).

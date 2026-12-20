@@ -24,6 +24,10 @@ inline uint32_t pass_end_bar(uint32_t now, uint32_t start, uint32_t length, uint
     return uint32_t((end + bar - 1) / bar * bar);
 }
 
+// Command::NoteFx's `pattern` past the parameters.
+constexpr uint8_t note_fx_bypass = 6, note_fx_kind = 7;
+constexpr int16_t note_fx_off = 0x100; // with a note_fx_kind value: the effect comes in bypassed
+
 struct Command {
     enum class Type : uint8_t {
         NoteOn,      // track, index = key, value = velocity
@@ -78,7 +82,7 @@ struct Command {
         RecordNow, RecordStop,
         RecordAutoEnd, // value = silence dB, position = frames of it (at the model rate) that end the next Free take; 0 never
         Reload,      // pack: a whole project to switch to; handed back through the host's done queue
-        Click,       // value: on; index: level 0..100
+        Click,       // value: on; index: level 0..100; track: ClickSound (engine/click_sounds.h); pattern 1: heard once now
         Arp,         // track; index = 0 on, 1 mode, 2 rate, 3 octaves, 4 gate; value
         ArpKey,      // track, index = key, value = velocity (0: let go)
         Repeat,      // Note Repeat: track; index = 0 on, 2 rate, 5 pressure as velocity; value
@@ -96,7 +100,8 @@ struct Command {
         SongRecord,     // value: Seq Record on (a song playing on past its end keeps going, for launches written into it)
         PadMute,        // track, index = kit pad (0xffff: every pad), value: muted
         TrackLoad,      // track_pack: one whole track (sound, kit, patterns with their motion); handed back like Reload's
-        Monitor,        // value: the input source heard with the mix (not the mix itself)
+        Monitor,        // value: the input source heard with the mix (not the mix itself); index = an audio track + 1: through
+                        // that track (its chain, strip, level, pan, mute and sends), 0: straight into the mix
         LoopMonitor,    // value: Monitor (Input Config's): when a loop on a hardware input of its own hears it
         BounceArm,      // the next Play renders: value 0 the patterns for `position` ticks, 1 the song to its end and its tail
         // Knob FX (parity phase 7): index 0 the effect (value = EffectKind, its initial values with it), 1 a parameter
@@ -136,7 +141,7 @@ struct Command {
         // Roadmap P4: track = chain, index = slot, value = what keys its Compressor or Gate (model/project.h fx_key_*; 0 itself).
         FxKey,
         // Roadmap P4 (docs/MIDI_TRACKS.md M3): a MIDI track echoes what came in: index = the status's type (0xb0 CC,
-        // 0xa0 poly or 0xd0 channel pressure), position = its first data byte, value = its second.
+        // 0xa0 poly or 0xd0 channel pressure, 0xc0 a program change), position = its first data byte, value = its second.
         MidiEcho,
         // Roadmap P4 (M5): track, value = the input it plays as its sound (midi_track::AudioChoice; the shell sends none
         // while the ADC is routed elsewhere: IN USE).
@@ -211,7 +216,15 @@ struct Command {
         RecallMix,
         // Pad FX as the stock app's (EngineHost::use_stock_pad_fx): index = effect 0-15, pattern = its value 0-2,
         // position = the value's float bits (0..1, the .xpj's Trigger FX "<name> 1..3").
-        StockPadFxValue
+        StockPadFxValue,
+        // A track's MIDI FX (model/note_fx.h): track, index = slot, pattern = parameter 0-5, note_fx_bypass or
+        // note_fx_kind, value. A kind: value = NoteFxKind, and note_fx_off with it when the effect is bypassed, so that
+        // a bypassed one is at no moment on (a chain that comes on or goes off ends the track's notes); its initial
+        // values with it. A plug-in's: position = its entry in the project's list, so that no block runs it as another's.
+        NoteFx,
+        // What MIDI FX read of the project: index = its key (0-11), value = its scale (model/scales.h), position = the
+        // tracks on the Drums layout (a bit a track), whose notes SCALE leaves as they are.
+        NoteKey
 
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus

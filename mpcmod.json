@@ -5,7 +5,7 @@
     "mpc-sample"
   ],
   "firmware": "1.3.0.12",
-  "summary": "Free and open-source custom firmware built on Melodee: 22 instrument entries including Frodhes and Tenebrae, 36 Rhythmer Kits, sound design, four-track GEN, Acid Generator and Break Manipulator for Jungle, Techno, House and IDM.",
+  "summary": "Free, open-source MPC Sample firmware built on Melodee. 26 engine entries, 70 Rhythmer Kits, KIT LANE, KEEP PERF, MIX SNAPSHOTS and ARRANGE SONG.",
   "licence": "AGPL-3.0-only",
   "share": "page",
   "homepage": "https://jazzyrhythmer.github.io/mpc-sample/"

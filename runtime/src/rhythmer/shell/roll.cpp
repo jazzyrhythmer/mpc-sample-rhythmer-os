@@ -312,6 +312,106 @@ bool roll_marks_move(Pattern& pattern, UiState& ui, int way) {
     return true;
 }
 
+bool roll_marks_shift(Pattern& pattern, UiState& ui, int64_t ticks) {
+    if (!ticks) return false;
+    const int64_t length = pattern.length, cursor = roll_tick(pattern, ui);
+    auto moved = take_marked(pattern, ui);
+    if (moved.empty()) return false;
+    for (const auto& e : moved) {
+        Event to = e;
+        const int64_t tick = int64_t(e.tick) + ticks;
+        if (tick >= 0 && tick < length) to.tick = uint32_t(tick);
+        if (tick < 0 || tick >= length || taken(pattern, to)) { for (const auto& back : moved) pattern.add(back); return false; }
+    }
+    for (auto& e : moved) { e.tick = uint32_t(int64_t(e.tick) + ticks); pattern.add(e); }
+    remark(ui, moved);
+    roll_put_tick(pattern, ui, uint32_t(std::clamp<int64_t>(cursor + ticks, 0, length - 1)));
+    return true;
+}
+
+int roll_toggle_mark(const Pattern& pattern, UiState& ui, unsigned pattern_index, int lane) {
+    if (ui.roll_mark_track != ui.track || ui.roll_mark_pattern != pattern_index) ui.roll_marked = 0;
+    ui.roll_mark_track = ui.track; ui.roll_mark_pattern = uint16_t(pattern_index);
+    ui.roll_marking = false;
+    const int at = roll_focus(pattern, ui, lane);
+    if (at < 0) return 0;
+    const auto& e = pattern.events[size_t(at)];
+    for (unsigned m = 0; m < ui.roll_marked; ++m)
+        if (same(e, ui.roll_marks[m])) {
+            for (unsigned k = m + 1; k < ui.roll_marked; ++k) ui.roll_marks[k - 1] = ui.roll_marks[k];
+            --ui.roll_marked;
+            return -1;
+        }
+    if (ui.roll_marked >= UiState::roll_marks_max) return 0;
+    ui.roll_marks[ui.roll_marked++] = mark_of(e);
+    return 1;
+}
+
+RollShiftTap roll_shift_tap(UiState& ui, unsigned pattern_index, uint32_t now) {
+    if (ui.roll_select) { ui.roll_select = false; ui.roll_tap_armed = false; return RollShiftTap::SelectOff; }
+    if (ui.roll_tap_armed && now - ui.roll_tap_at <= roll_double_tap_ms) {
+        ui.roll_tap_armed = false;
+        if (ui.roll_saved_marked) { // the first tap's clear taken back
+            ui.roll_marks = ui.roll_saved; ui.roll_marked = ui.roll_saved_marked;
+            ui.roll_mark_track = ui.roll_saved_track; ui.roll_mark_pattern = ui.roll_saved_pattern;
+        }
+        ui.roll_marking = false;
+        ui.roll_select = true;
+        return RollShiftTap::SelectOn;
+    }
+    ui.roll_tap_armed = true; ui.roll_tap_at = now;
+    ui.roll_saved = ui.roll_marks; ui.roll_saved_marked = ui.roll_marked;
+    ui.roll_saved_track = ui.roll_mark_track; ui.roll_saved_pattern = ui.roll_mark_pattern;
+    if (roll_selected(ui, pattern_index)) { roll_unmark(ui); return RollShiftTap::Cleared; }
+    return RollShiftTap::None;
+}
+
+RollPadMarks roll_mark_keys(const Pattern& pattern, UiState& ui, unsigned pattern_index, const std::vector<int>& keys, unsigned slice) {
+    if (ui.roll_mark_track != ui.track || ui.roll_mark_pattern != pattern_index) ui.roll_marked = 0;
+    ui.roll_mark_track = ui.track; ui.roll_mark_pattern = uint16_t(pattern_index);
+    ui.roll_marking = false;
+    std::vector<size_t> all, sliced;
+    for (size_t n = 0; n < pattern.events.size(); ++n) {
+        const auto& e = pattern.events[n];
+        if (std::find(keys.begin(), keys.end(), int(e.key)) == keys.end()) continue;
+        all.push_back(n);
+        if (slice && keys.size() == 1 && e.slice == slice) sliced.push_back(n);
+    }
+    RollPadMarks out;
+    if (all.empty()) return out;
+    auto marked = [&](const std::vector<size_t>& set) {
+        for (auto n : set) if (!roll_is_marked(pattern, ui, n)) return false;
+        return true;
+    };
+    const std::vector<size_t>* act = &all;
+    if (!sliced.empty() && sliced.size() < all.size() && !marked(sliced)) { act = &sliced; out.slice = true; }
+    out.notes = unsigned(act->size());
+    out.on = !marked(*act);
+    if (out.on) {
+        for (auto n : *act) {
+            if (roll_is_marked(pattern, ui, n)) continue;
+            if (ui.roll_marked >= UiState::roll_marks_max) { out.full = true; break; }
+            ui.roll_marks[ui.roll_marked++] = mark_of(pattern.events[n]);
+        }
+    } else {
+        unsigned kept = 0;
+        for (unsigned m = 0; m < ui.roll_marked; ++m) {
+            bool gone = false;
+            for (auto n : *act) if (same(pattern.events[n], ui.roll_marks[m])) { gone = true; break; }
+            if (!gone) ui.roll_marks[kept++] = ui.roll_marks[m];
+        }
+        ui.roll_marked = uint8_t(kept);
+    }
+    return out;
+}
+
+int roll_marks_lead(const Pattern& pattern, const UiState& ui, int lane) {
+    const int at = roll_focus(pattern, ui, lane);
+    if (at >= 0 && roll_is_marked(pattern, ui, size_t(at))) return at;
+    auto marked = roll_marked_events(pattern, ui);
+    return marked.empty() ? -1 : int(marked.front());
+}
+
 bool roll_marks_pitch(Pattern& pattern, UiState& ui, int way, int lane, int max_key, int hop) {
     if (!way) return false;
     auto moved = take_marked(pattern, ui);

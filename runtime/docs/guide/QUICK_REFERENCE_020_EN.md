@@ -1,32 +1,22 @@
-# RHYTHMER OS 0.3.0 — Essential controls
+# Essential controls
 
-**PUSH = press the large encoder. TURN = rotate it.** B1–B3 are the three screen buttons; K1–K3 are the knobs below the screen. Use the currently displayed labels.
+![Essential button combinations](../images/rhythmer/practice-controls.svg)
 
-![Essential controls](../images/rhythmer/030-essential-controls.png)
+**Push** means press and release the large rotary encoder. **Turn** means rotate it. **B1 / B2 / B3** are the three buttons above the screen, from left to right. **K1 / K2 / K3** are the three knobs below it.
 
-| Do this | Controls | Check afterwards |
+| Task | Controls | Result |
 | --- | --- | --- |
-| Back / cancel | SHIFT + encoder **push** | Most pages: one level back. MENU/dialog: cancel. Mixer and Song have native exceptions below. |
-| Fine-adjust | Touch K1–K3, then SHIFT + encoder **turn** | The last touched knob's value changes. This is not Back. |
-| Open MIXER | PAD FX + KNOB FX together | Select/mix tracks; MENU → HERE → TRACK SETUP changes instrument/type |
-| Select track 1–16 | Hold PAD BANK, tap its pad, release | Header's track number changes |
-| Mix sends A–D | MIXER → B1 SENDS | BASIC offers ENABLE FULL. FULL: K1–K3 A/B/C; + gives PAN/OUT/D |
-| Rhythmer Kit pad mute | SAMPLE → MUTE → pad | Drums layout, 16 Levels off; tap MUTE again to leave mute mode. SHIFT + pad solos; SHIFT + MUTE clears all project mutes/solos |
-| Play notes / drums | SAMPLE | Pads play the selected instrument |
-| Choose a pattern on one track | SEQ → B1 until PATTERNS | Pads choose that track's patterns |
-| Launch across tracks | SEQ → B1 until SEQUENCES | Pads launch a sequence number across tracks |
-| Open Step Edit | SHIFT + SEQ | Step editor for the selected track/pattern |
-| Record | SAMPLE → SEQ RECORD → PLAY | Wait for count-in, play notes; SEQ RECORD again leaves recording |
-| Generate | PATTERNS → SHIFT + B3 GEN | Check target and NEW SOUNDS / KEEP SOUND(S) before APPLY |
-| Save a project | SHIFT + Pad 16, release SHIFT → B1 SAVE | First save: folder → B3 USE FOLDER → name → B3 SAVE; later saves update that file |
-| Save another copy | Project → SHIFT + B1 SAVE AS | Choose a folder and name; original project stays |
-| Recover work | Project → SHIFT + B3 RECOVERY | One recovery entry per project; use SAVE after loading it |
-| Undo / redo | SHIFT + − / + | Supported project edit is restored/reapplied |
-| Cut current audio | STOP twice within 400 ms | Current notes/tails stop; a new note or PLAY resumes |
-| Open settings | SHIFT + Pad 8 | Main Settings; K1 FEATURES selects Basic/Full |
+| Return or cancel | Hold SHIFT, push the encoder, then release SHIFT | Back/cancel on most pages and in MENU. In MIXER it renames a used track; in SONG it adds a marker. |
+| Open MIXER | Press PAD FX + KNOB FX together | Select and mix tracks; MENU → HERE → TRACK SETUP changes the selected track's instrument/type. |
+| Select a track | Hold PAD BANK, tap pad 1–16, release PAD BANK | The header changes to that track. This does not record a note. |
+| Play the selected instrument | Press SAMPLE | Pads play the selected instrument. |
+| Choose clips for one track | Press SEQ, then B1 until CLIPS is shown | Pads choose clips, not notes. |
+| Launch scenes across tracks | Press SEQ, then enable Settings → SEQ → Scenes and use B1 until SCENES is shown | Recall the clips or off states stored for the scene. |
+| Open Step Edit | SHIFT + SEQ | Edit steps in the selected pattern. |
+| Open GEN | CLIPS → SHIFT + B3 | Open clip generation. Check the target before applying. |
+| Fine-adjust a value | Touch its K1–K3 knob, then SHIFT + encoder turn | Fine adjustment; this is **not** Back. |
+| Undo / Redo | SHIFT + − / + | Undo/redo supported project edits. Not every plug-in knob has project Undo. |
+| Save / Save As | SHIFT + Pad 16 → B1 SAVE; hold SHIFT + B1 for SAVE AS | First SAVE and SAVE AS choose a folder and name. |
+| Stop all current audio | Press STOP twice within 400 ms | Cut notes and effect tails. A new note or PLAY resumes sound. |
 
-A single PAD BANK tap changes the pad bank; a held track-selection gesture does not. NOTE REPEAT/ARP can replace soft keys with repeat rates. Modal screens must be finished or cancelled before returning to the underlying page.
-
-[Full instructions](MANUAL_020_EN.md) · [First Groove](FIRST_GROOVE_020_EN.md) · [System map](SYSTEM_MAP_020_EN.md)
-
-In **MIXER**, SHIFT + encoder push names the selected used track; **SAMPLE** returns to its sound. In **SONG**, SHIFT + encoder push adds/edits a marker. In **MENU**, SHIFT + encoder push closes MENU without selecting anything. In the project file browser it first moves up a folder. Use the page’s displayed CANCEL to leave an entire save operation.
+A single PAD BANK tap changes the pad bank. Holding it while selecting a track does not. If NOTE REPEAT or ARP is active, rate choices can temporarily replace soft-key menus. Turn the repeat/arp off before following a menu instruction.

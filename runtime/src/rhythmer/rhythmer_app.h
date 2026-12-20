@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "rhythmer/console/console.h"
+#include "rhythmer/console/frame.h"
+#include "rhythmer/move/move_layer.h"
+#include "rhythmer/shell/screen_reader.h"
+#include "rhythmer/move_screens/screen.h"
 #include "rhythmer/engine/engine_host.h"
 #include "rhythmer/shell/input_route.h"
 #include "rhythmer/shell/project_store.h"
 #include "rhythmer/shell/card_warm.h"
 #include "rhythmer/shell/sample_library.h"
+#include "rhythmer/store/store.h"
 #include "rhythmer/plugin/plugin_rack.h"
+#include "rhythmer/net/iphone_tether.h"
+#include "rhythmer/net/page_access.h"
+#include "rhythmer/net/usb_lease.h"
+#include "rhythmer/schwung/manager.h"
 #include "rhythmer/shell/print_engine.h"
 #include "rhythmer/shell/looper_jobs.h"
 #include "rhythmer/shell/shell.h"
@@ -31,6 +41,7 @@
 class RhythmerApp : public App {
 public:
     RhythmerApp();
+    ~RhythmerApp();
     void render(const AudioBlock& input, AudioBlock& output) override; // audio thread
     AudioFormat audio_format() const override { return {shell.audio_rate(), shell.audio_periods()}; } // any thread: Settings'
     void audio_opened(const AudioFormat& format) override;              // audio thread
@@ -40,7 +51,11 @@ public:
     const UsbStems* stems() const override { return &stem_block; }    // audio thread
     const AudioBlock* usb_mix() const override { return usb_full ? &usb_block : nullptr; } // audio thread: Settings' USB volume
     void surface(const SurfaceEvent& event) override;                   // MIDI thread
+    void gamepad(const GamepadEvent& event) override;                   // MIDI thread: the console layer (rhythmer/console/)
+    void move_input(const MoveInput& event) override;                  // MIDI thread: the Move layer (rhythmer/move/)
+    void move_now(const MoveInput& event) override;                    // audio thread: a Move pad straight to the sound
     void lights(SurfaceLights& lights, Clock::time_point now) override; // MIDI thread
+    void move_lights(MoveLights& lights, Clock::time_point now) override; // MIDI thread: the Move's own (rhythmer/move/move_lights.h)
     void midi(const MidiPortInfo& port, const MidiPacket& packet) override; // MIDI thread: external MIDI in (parity phase 9)
     void midi_lost() override;                                             // MIDI thread
     void midi_output(MidiOutput& out, Clock::time_point now) override;   // MIDI thread: MIDI out and the sync jack, timed
@@ -48,7 +63,7 @@ public:
     void service(Hardware& hardware) override;                          // service thread
     void jack(const JackEvent& event, Hardware& hardware) override;     // service thread
     std::string command(const std::string& action, const std::string& argument, Hardware&) override;
-    std::string command_names() const override { return "rhythmer-press, rhythmer-midi, rhythmer-update, rhythmer-print, rhythmer-freeze, rhythmer-unfreeze, rhythmer-autosample, rhythmer-usb-input, rhythmer-usb-host"; }
+    std::string command_names() const override { return "rhythmer-press, rhythmer-midi, rhythmer-update, rhythmer-print, rhythmer-freeze, rhythmer-unfreeze, rhythmer-autosample, rhythmer-usb-input, rhythmer-usb-host, rhythmer-console"; }
     std::string status() const override;
     bool claims_wheel_push() const override { return true; }
     bool finished() const override { return shell.leaving() || power_off_failed.load(); }
@@ -62,6 +77,10 @@ private:
     AudioBlock usb_block {}; // audio thread: the main mix for USB-C at full main volume
     bool usb_full = false;   // audio thread: usb_block written this block
     rhythmer::Shell shell;
+    rhythmer::console::Console console {shell}; // a game controller's NAV and LIVE (rhythmer/console/), on the shell
+    rhythmer::move::MoveLayer move_layer {shell}; // Ableton Move's controls (rhythmer/move/), on the shell
+    std::atomic<bool> console_home {false};    // the screen found a panel with room: the MIDI thread opens the home once
+    bool console_homed = false;                // screen thread: asked already
     rhythmer::SampleLibrary library; // service thread: files on the card
     rhythmer::ProjectStore store;    // service thread: projects on the card
     rhythmer::InputRoute input_route; // service thread: Input Config's source on the hardware, USB-C in, the speaker
@@ -90,6 +109,8 @@ private:
         std::atomic<bool> card {false};
         std::atomic<uint64_t> card_free {0}, card_total {0};
         std::atomic<unsigned> usb_devices {0};
+        std::atomic<bool> network_online {false};    // a USB Ethernet adapter or an iPhone is online (net/adapter.h): the page asks for the PIN
+        std::string network, network_pin;            // its words and the PIN (under usb_lock)
         std::mutex usb_lock; std::string usb_device; // the first device's name; the lock is never the audio thread's
         std::vector<std::string> usb_cards;          // the USB audio devices' names (under usb_lock)
         std::atomic<unsigned> usb_cards_serial {0};  // counts changes to usb_cards
@@ -97,8 +118,9 @@ private:
         std::atomic<bool> usb_card_in {false}, usb_card_out {false};
     } machine;
     std::vector<CpuTimes> cpu_before; // service thread: the last reading of each core
-    uint32_t machine_at = 0, card_at = 0, usb_at = 0; // service thread: when they were read
+    uint32_t machine_at = 0, card_at = 0, usb_at = 0, network_at = 0; // service thread: when they were read
     void read_machine(Hardware& hardware); // service thread
+    rhythmer::net::PhoneState follow_iphone(Hardware& hardware, bool host); // service thread
     // Roadmap P2: whether the render threads keep to cores 1-3 and the rest to core 0 unless $RHYTHMER_RENDER_THREADS
     // says otherwise (measured on the MPC, docs/ROADMAP.md); and the service thread's sweep that keeps the rest there.
     static constexpr bool render_pinned_default = false;
@@ -108,10 +130,20 @@ private:
     unsigned xruns_seen = 0; // service thread
     std::atomic<unsigned> dropout_track {0}, dropout_load {0}; // tenths of a percent
     void note_dropout();     // service thread
+    // Screen thread: the 320 x 240 screen, as the MPC shows it: what it shows (its snapshot taken), then painted.
+    enum class Shows : uint8_t { Boot, Saver, Page };
+    void draw_screen(juce::Graphics& g);
+    Shows prepare_screen(uint32_t now);
+    void speak(uint32_t now); // screen thread: a device's screen reader (shell/voice.h)
+    void paint_screen(juce::Graphics& g, Shows shows, uint32_t now);
+    rhythmer::console::Frame console_frame; // screen thread: the console's frame on a larger panel
+    rhythmer::move_screens::Screen move_frame; // screen thread: Ableton Move's 128 x 64 (rhythmer/move_screens/)
+    uint64_t console_presented = 0;        // screen thread: the frames presented when it last drew
     std::unique_ptr<rhythmer::Snapshot> frame; // screen thread
     rhythmer::ui::BootAnimation boot;          // screen thread: the logo, then the app
     std::atomic<bool> boot_skip {false};      // a button or pad pressed: the boot animation fades out now
     rhythmer::ui::Screensaver saver;           // screen thread: Settings' Screensaver (shell/screensaver.h)
+    std::string saver_cover;                  // screen thread: the screensaver's Cover art this frame (prepare_screen())
     std::atomic<bool> saver_shows {false};    // the saver covers the screen: the service thread dims the backlight
     std::atomic<uint32_t> touched {0};        // now_ms() of the last control, remote press or MIDI note: the saver waits
     uint64_t power_presses = 0;               // service thread
@@ -123,7 +155,7 @@ private:
     struct RemoteMidi { bool usb = false; MidiPacket packet; };
     MidiQueue<16, RemoteMidi> remote_midi;
     MidiQueue<16, rhythmer::LooperAsk> remote_looper; // `rhythmer-looper`, parsed on arrival, done on the MIDI thread
-    // `rhythmer-print TRACK [PATTERNS|all] [pre|post] [loop|ring|cut]`, `status`, `cancel`; `rhythmer-freeze` with the
+    // `rhythmer-print TRACK [CLIPS|all] [pre|post] [loop|ring|cut]`, `status`, `cancel`; `rhythmer-freeze` with the
     // same words (freeze plan F2b; alone or `status`: what is frozen now) and `rhythmer-unfreeze TRACK`: parsed on
     // arrival, asked on the MIDI thread.
     MidiQueue<4, rhythmer::Context::PrintAsk> remote_print;
@@ -131,6 +163,9 @@ private:
     std::atomic<bool> panic_asked {false}; // `rhythmer-midi panic`
     std::atomic<uint8_t> usb_host_done {0}; // UsbHost::Answer of the last USB HOST switch, for the MIDI thread
     bool power_known = false;
+    rhythmer::ScreenReader reader;                 // screen thread: what a device's voice says (speak())
+    std::atomic<uint32_t> move_now_seen {0};      // the Move's controls the audio thread handed over (move_now())
+    bool power_sheet_seen = false;           // service thread: the Exit sheet was open at the last pass
     bool power_off_asked = false;             // service thread: systemd asked to turn the MPC off
     std::atomic<bool> power_off_failed {false}; // it could not be asked (or this is not the MPC): leave for the stock app
     rhythmer::CardNote card_note = rhythmer::CardNote::None; // service thread: why the last lend did not start
@@ -163,6 +198,24 @@ private:
     unsigned screen_applied = 0; // the brightness % last set; 0: never touched (the runtime restores it on leaving)
     bool screen_dimmed = false;  // service thread: the backlight down for the screensaver
     long screen_lit = -1;        // the backlight step when it went down, for Settings that leave it as the MPC had it
+    // Schwung's modules fetched and installed on the card (schwung/manager.h), on the manager's own thread, where the
+    // device keeps them there (the MPC). Service thread: started once, given the card each pass.
+    void modules_service(Hardware& hardware);
+    bool modules_let_go(); // before the card is lent: true once nothing of the manager's or the plug-in store's is on it
+    bool modules_tried = false;
+    // The web page's PIN and sessions, for a device on a USB Ethernet adapter's network: before the page and the lease.
+    rhythmer::net::PageAccess page_access;
+    // The computer's internet (Device::shared_internet), asked by the manager and the page: before both, so it outlives
+    // their threads. usb_lease(): made and started once, the page told who may ask first; null where there is none.
+    rhythmer::net::UsbLease* usb_lease();
+    std::unique_ptr<rhythmer::net::UsbLease> lease;
+    // The iPhone's internet while the port is a USB host (net/iphone_tether.h); made with the first switch to it.
+    std::unique_ptr<rhythmer::net::IphoneTether> iphone;
+    rhythmer::net::PhoneState iphone_seen = rhythmer::net::PhoneState::None; // service thread: as last shown
+    schwung::Manager modules; // before web: the page may use it until its own thread has stopped
+    // Ellic Studio's plug-ins fetched and installed on the card (store/store.h), started, given the card and let go of
+    // beside `modules`, and on the same lease.
+    store::Store plugin_store;
     // The web page (web/web_app.h), on its own thread; the service thread tells it about the card and updates.
     void web_service(Hardware& hardware);
     std::string web_card;                      // service thread: the card's top folder while home

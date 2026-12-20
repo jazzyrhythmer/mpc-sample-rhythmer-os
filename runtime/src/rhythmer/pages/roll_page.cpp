@@ -83,6 +83,17 @@ void draw(Paint& p, const Snapshot& s) {
     bool kit = lane < 0 && (track.engine == EngineKind::Sampler || drum_pads(track)); // lanes of pads, not keys (Drums pads too: 36 is A01)
     Header h = header_of(s);
     h.left.push_back(edit_pattern_chip(s));
+    // What has the controls comes right after the clip's chip: the header draws two chips, and behind the note's name it
+    // was cut (issue 198). With a state first (Seq Record armed), it takes the clip's place.
+    auto holds = [&](HeaderItem it) {
+        if (h.left.size() > 1) h.left.pop_back();
+        h.left.push_back(std::move(it));
+    };
+    const unsigned marked = marks ? unsigned(roll_marked_events(pattern, ui).size()) : 0;
+    if (ui.copying == UiState::Copying::Notes) holds(pill("COPY", c));                                           // Push pastes the marked notes
+    else if (ui.roll_select) holds(pill(marked ? "SELECT " + juce::String(marked) : juce::String("SELECT"), c)); // a double Shift tap: Push marks notes
+    else if (marked) holds(ui.roll_marking ? pill(juce::String(marked) + " SEL") : pill(juce::String(marked) + " SEL", c)); // grey while Shift still marks
+    else if (ui.edit_loop && ui.edit_loop_track == ui.track) holds(pill("LOOP", c));                             // the bars in view play over and over
     if (!ui.recording) {
         if (focused && ui.held_note >= 0) h.left.push_back(pill("LOCK", c)); // its pad held: the pots lock it (roadmap P1)
         if (focused) { // where it sits: the place bar's; a slice hit's slice after its pad (issue 24)
@@ -97,16 +108,9 @@ void draw(Paint& p, const Snapshot& s) {
             }
         } else h.left.push_back(pill("BAR " + juce::String(cursor * q / bar + 1) + " / " + juce::String((pattern.length + bar - 1) / bar)));
     }
-    if (marks) { // how many are marked; grey while Shift still marks
-        unsigned n = unsigned(roll_marked_events(pattern, ui).size());
-        if (n) h.left.push_back(ui.roll_marking ? pill(juce::String(n) + " SEL") : pill(juce::String(n) + " SEL", c));
-    }
-    if (ui.edit_loop && ui.edit_loop_track == ui.track) h.left.push_back(pill("LOOP", c)); // Loop: the bars in view play over and over
-    if (ui.copying == UiState::Copying::Notes) h.left.push_back(pill("COPY", c));          // Push pastes the marked notes
     h.right.push_back(tag_of(s, ui.track));
     bool sheet = ui.sheet_open && focused;
-    SoftKeys keys {{seq_b1_key(s), "ROLL", motion_key(s)}, 1, c};
-    keys.dots[1] = 2; keys.dot_at[1] = ui.trig_cards ? 1 : 0; // ROLL again: the TRIG row of cards
+    SoftKeys keys = seq_keys(s); // ROLL again: TRIG, the note's other cards
     if (sheet) keys = SoftKeys {{"BACK", "", ""}, -1, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}; // the cards: wheel and Push
     frame(p, s, keys, h);
 
@@ -115,18 +119,24 @@ void draw(Paint& p, const Snapshot& s) {
     // The ruler: a label over each step where a step has room for one (bar.beat.step), else over each beat
     // (bar.beat), else over each bar (its number), each a label's room from the last.
     const uint32_t each = column >= label_room ? q : float(beat) / float(q) * column >= label_room ? beat : bar;
+    // The cursor's own place over it, whatever the zoom (issue 198); the ruler's labels keep clear of it.
+    const float cursor_label = std::min(x_of(at_tick), zone::width - label_room - 8);
+    p.text(where(s, at_tick), cursor_label + 2, zone::picture_y, label_room + 6, 13, plain(c, type::small, Weight::SemiBold));
     float last_label = -100;
     for (unsigned k = 0; k < columns; ++k) {
         uint32_t tick = (first + k) * q;
         if (tick % each || gutter + k * column < last_label + label_room) continue;
+        if (std::abs(gutter + k * column - cursor_label) < label_room + 4) continue;
         last_label = gutter + k * column;
         juce::String label = each == bar ? juce::String(tick / bar + 1) : juce::String(roll_position(tick, bar, beat, each == q ? q : beat));
         p.text(label, last_label + 2, zone::picture_y, label_room + 6, 13, plain(colour::mid, type::small, Weight::SemiBold));
     }
+    // Between the rows: a line the panel's 16-bit colour still shows in every palette, as the two shades are (issue 198).
+    p.fill(0, top, zone::width, height, colour::dim.withAlpha(0.75f));
     for (unsigned r = 0; r < rows; ++r) {
         int key = top_key - int(r);
         bool shade = kit ? (key - int(sampler_first_note)) / 4 % 2 != 0 : key + named_by >= 0 && black(key + named_by); // a kit: pads in fours
-        p.fill(0, top + r * row_h, zone::width, row_h - 0.5f, shade ? colour::quiet : colour::panel);
+        p.fill(0, top + r * row_h, zone::width, row_h - 0.5f, shade ? colour::quiet : colour::surf);
     }
     // The rows' names, each a label's height clear of the others, so thin rows name fewer: first the cursor's pad and
     // the root and C, then the rest. A kit: the pads' numbers in their bank; a synth: names on C, F, G and A.
@@ -135,7 +145,7 @@ void draw(Paint& p, const Snapshot& s) {
         float mid = top + (float(r) + 0.5f) * row_h;
         for (float y : named_at) if (std::abs(y - mid) < label_h) return;
         named_at.push_back(mid);
-        p.text(text, 0, mid - label_h / 2 - 0.5f, gutter - 4, label_h + 1, plain(colour, type::small, Weight::SemiBold), juce::Justification::centredRight);
+        p.text(text, 0, mid - label_h / 2 - 0.5f, gutter - (track.break_bars && text.length() >= 3 ? 2 : 4), label_h + 1, plain(colour, type::small, Weight::SemiBold), juce::Justification::centredRight);
     };
     int root = int(s.project.root % 12);
     for (int pass = 0; pass < 2; ++pass) {
@@ -261,10 +271,9 @@ void draw(Paint& p, const Snapshot& s) {
         m.title = juce::String(lane >= 0 ? note_name(roll_row(*focused, lane) + named_by) : key_label(track, focused->key)) + juce::String::fromUTF8(" \xc2\xb7 ") +
                   (focused->slice ? juce::String(int(focused->slice)) + juce::String::fromUTF8(" \xc2\xb7 ") : juce::String()) + where(s, focused->tick);
         auto flag = [&](uint8_t f) { return bool(focused->flags & f); };
-        auto state = [&](uint8_t f) { return juce::String(flag(f) ? "ON" : "OFF"); };
-        m.items[RowAccent] = card_item(Icon::Accent, "ACCENT", state(step_accent), flag(step_accent));
-        m.items[RowSlide] = card_item(Icon::Slide, "SLIDE", state(step_slide), flag(step_slide));
-        m.items[RowTie] = card_item(Icon::Tie, "TIE TO NEXT", state(step_tie), flag(step_tie));
+        m.items[RowAccent] = card_toggle(Icon::Accent, "ACCENT", flag(step_accent));
+        m.items[RowSlide] = card_toggle(Icon::Slide, "SLIDE", flag(step_slide));
+        m.items[RowTie] = card_toggle(Icon::Tie, "TIE TO NEXT", flag(step_tie));
         m.items[RowDelete] = card_item(Icon::Trash, "DELETE NOTE", "", false, true);
         m.count = sheet_rows; m.current = ui.sheet_row % sheet_rows;
         card_sheet(p, m);
@@ -280,18 +289,28 @@ void pad(Context& c, unsigned pad, uint8_t velocity, bool down) {
     }
     c.play_pad(pad, velocity, down);
     if (!down && c.ui.held_note == int(pad)) c.ui.held_note = -1; // its cards back from the locks
+    if (c.ui.roll_pad_wrote == int(pad)) c.ui.roll_pad_wrote = -1; // a new press, or let go: its note stays
     if (!down || !c.track().used()) return;
-    if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and writes as ever
+    if (c.ui.sheet_open) c.ui.sheet_open = false; // a pad leaves the sheet and does its job
     if (c.ui.recording && c.host.playing()) return; // played in live by Seq Record
     const auto& t = c.track();
     const int lane = roll_lane(t);
     if (lane >= 0) { // 16 Levels on a kit: its pad at this pad's pitch, velocity and cutoff, as Seq Record keeps it
         auto level = levels_of(c.project, t, pad);
         if (level.none) return; // Zones: a pad past the instrument's last key
-        roll_write(c, lane, uint8_t(level.velocity ? level.velocity : velocity), level.semitones, level.cutoff);
+        roll_play(c, lane, uint8_t(level.velocity ? level.velocity : velocity), level.semitones, level.cutoff);
     } else {
         int v = t.layout == PadLayout::Levels ? level_velocity(pad) : velocity;
-        roll_write(c, pad_key(c.project, t, pad), uint8_t(v));
+        const size_t before = c.pattern().events.size();
+        roll_play(c, pad_key(c.project, t, pad), uint8_t(v));
+        if (c.pattern().events.size() > before) { // written: Shift while it is held takes it back (issue 110)
+            int at = roll_focus(c.pattern(), c.ui, lane);
+            if (at >= 0) {
+                const auto& e = c.pattern().events[size_t(at)];
+                c.ui.roll_pad_wrote = int8_t(pad);
+                c.ui.roll_wrote = {e.tick, e.key, e.pitch};
+            }
+        }
     }
     if (roll_focus(c.pattern(), c.ui, lane) >= 0) c.ui.held_note = int8_t(pad); // held on its note: the pots lock it (roadmap P1)
 }
@@ -318,8 +337,9 @@ void do_row(Context& c) {
 
 void push(Context& c) {
     if (c.ui.sheet_open) { do_row(c); return; }
+    if (roll_pick(c)) return;  // SELECT: Push marks or unmarks the note in focus
     if (roll_paste(c)) return; // Shift + Erase copied the marked notes: here they go
-    if (roll_focus(c.pattern(), c.ui, roll_lane(c.track())) < 0) { c.notice("No note here"); return; }
+    if (roll_focus(c.pattern(), c.ui, roll_lane(c.track())) < 0) { c.notice(ui::Icon::Ban, "No note here"); return; }
     c.ui.sheet_open = true;
     c.ui.sheet_row = RowAccent; // the likely job lit
 }
@@ -335,7 +355,7 @@ void soft(Context& c, int key) {
 
 void pitch(Context& c, int way) {
     if (c.ui.sheet_open) { wheel(c, way); return; }
-    if (roll_marks_octave(c, way)) return; // the marked notes an octave
+    if (!c.ui.roll_select && roll_marks_octave(c, way)) return; // the marked notes an octave (SELECT: −/+ walk)
     roll_pitch(c.pattern(), c.ui, way, roll_lane(c.track()));
 }
 } // namespace

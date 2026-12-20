@@ -106,7 +106,7 @@ void midi_entry(Context& c, int key, int pitch, uint8_t velocity, bool down);
 // Roll's Shift + K1 NUDGE: the note in focus `offset` ticks off its nearest grid line of Q (bindings.h nudge_card()),
 // the cursor following it so it stays in focus.
 void set_event_nudge(Context& c, int offset);
-// Erase + pad, once B3 says so: every event of `key` in the pattern (one undo, or part of a take).
+// Erase + pad: every event of `key` in the pattern (one undo, or part of a take).
 void erase_key_events(Context& c, int key);
 
 } // namespace rhythmer

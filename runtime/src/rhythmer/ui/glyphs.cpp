@@ -140,6 +140,7 @@ Shape make(Icon icon) {
     case Icon::Cloud: s = "M7 18 A4.5 4.5 0 0 1 7.5 9 A5.5 5.5 0 0 1 18 10.5 A3.8 3.8 0 0 1 17.5 18 Z"; break;
     case Icon::Tape: s = box(3, 6, 18, 12, 2) + circle(8.5f, 12, 2) + circle(15.5f, 12, 2); break;
     case Icon::Clock: s = circle(12, 12, 8.5f) + "M12 7 V12 L15.5 14"; break;
+    case Icon::Endless: s = "M12 12 C9 6.8 3 6.8 3 12 C3 17.2 9 17.2 12 12 C15 6.8 21 6.8 21 12 C21 17.2 15 17.2 12 12 Z"; break;
     case Icon::Swap: s = "M4 8 H18 M14 4 L18 8 L14 12 M20 16 H6 M10 12 L6 16 L10 20"; break;
     case Icon::Route: s = "M3 12 H9 C14 12 12 6 21 6 M9 12 C14 12 12 18 21 18"; break;
     case Icon::Bars: s = "M6 20 V10 M12 20 V4 M18 20 V13"; break;
@@ -155,6 +156,9 @@ Shape make(Icon icon) {
     case Icon::PlayBack: f = "M17 4 L4 12 L17 20 Z"; break;
     case Icon::Dice: s = box(4, 4, 16, 16, 4); f = circle(9, 9, 1.7f) + circle(15, 15, 1.7f); break;
     case Icon::Sound: s = "M4 10 V14 M8 6 V18 M12 8.5 V15.5 M16 4 V20 M20 10 V14"; break;
+    case Icon::Ban: s = circle(12, 12, 9) + "M5.6 5.6 L18.4 18.4"; break; // not now: a ring struck through
+    case Icon::Redo: s = "M16 4 L21 9 L16 14 M21 9 H9 A5 5 0 0 0 9 19 H13"; break; // Undo turned round
+    case Icon::Progress: s = circle(12, 12, 9); f = "M12 12 V5.5 A6.5 6.5 0 0 1 18.5 12 Z"; break; // a job: a ring with a quarter filled
     case Icon::Snow: // six arms of 9.6 from the middle, each with two barbs at 0.62 of its length
         for (int k = 0; k < 6; ++k) {
             float a = -juce::MathConstants<float>::halfPi + k * juce::MathConstants<float>::pi / 3;

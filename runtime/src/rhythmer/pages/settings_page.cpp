@@ -31,15 +31,18 @@
 //   times it could not stream a sample in time), PLUG-INS (how many, and
 //   what they cost), USB HOST (the USB-C port a USB host, On, or a device,
 //   Off at every start; the wheel picks the row, Minus / Plus switch it on
-//   the service thread, shell/usb_host.h) and DEVICES (how many are on the
-//   port). It opens on USB HOST. B3 again shows what this is and what it is
+//   the service thread, shell/usb_host.h), DEVICES (how many are on the
+//   port) and NETWORK (the address a USB Ethernet adapter or an iPhone's
+//   internet gave, net/adapter.h; Push: the NETWORK page, with the web page's PIN). It opens on USB HOST. B3 again shows what this is and what it is
 //   made of.
 #include "drivers/audio.h"
 #include "drivers/screen_mirror.h"
 #include "rhythmer/engine/effect_info.h"
 #include "rhythmer/engine/punch.h"
 #include "rhythmer/pages/common.h"
+#include "rhythmer/pages/settings_rows.h"
 #include "rhythmer/pages/pages.h"
+#include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/update.h"
 #include "rhythmer/ui/widgets.h"
 #include <algorithm>
@@ -55,25 +58,29 @@ struct Door { Icon icon; const char* name; std::array<int8_t, door_max> rows; };
 constexpr int8_t none = -1;
 #define ROWS(...) {__VA_ARGS__, none}
 const std::array<Door, 8> doors {{
-    {Icon::Pads, "PADS", ROWS(Settings::PadResponse, Settings::PadPressure, Settings::RepeatVelocity, Settings::PadLights, Settings::PadFade, Settings::SliceFade,
+    {Icon::Pads, "PADS", ROWS(Settings::PadResponse, Settings::PadPressure, Settings::RepeatVelocity, Settings::PadLights, Settings::PadColours, Settings::PadFade, Settings::SliceFade,
                               Settings::TapLight)},
     {Icon::Pattern, "SEQ", ROWS(Settings::Sequences, Settings::RecQuantize, Settings::SeqFollow, Settings::NotePreview, Settings::MuteKind, Settings::MuteQuantize, Settings::Launch,
-                            Settings::SeqPads, Settings::DoubleSeq, Settings::CaptureBars, Settings::CaptureQuantize, Settings::Autosave)},
+                            Settings::SeqPads, Settings::DoubleSeq, Settings::MetronomeSound, Settings::CaptureBars, Settings::CaptureQuantize)}, // Autosave: Project's Shift + B2
     {Icon::Knob, "KNOBS", ROWS(Settings::KnobTakeover, Settings::KnobFxTakeover, Settings::FaderTakeover, Settings::FaderLock)},
     {Icon::Screen, "SCREEN", ROWS(Settings::Palette, Settings::Font, Settings::Screen, Settings::ScreensaverRow, Settings::ScreensaverArt, Settings::ShelfOrder, Settings::PlaceBarRow, Settings::PluginSkins, Settings::Mirror,
                                   Settings::MirrorSize, Settings::MirrorRate)},
-    {Icon::Speaker, "AUDIO", ROWS(Settings::SampleRate, Settings::AudioBuffer, Settings::UsbVolume, Settings::UsbOut, Settings::UsbDirect, Settings::DirectLevel,
-                                  Settings::FileSharingRow)},
+    {Icon::Speaker, "AUDIO", ROWS(Settings::SampleRate, Settings::AudioBuffer, Settings::UsbVolume, Settings::UsbOut, Settings::UsbDirect, Settings::DirectLevel)},
     {Icon::Mic, "SAMPLING", ROWS(Settings::RecallLength, Settings::RecallGrabRow, Settings::RecallGap, Settings::RecallTrimEnd, Settings::TakeAutoEnd, Settings::AutoEndAfter,
                                  Settings::SilenceBelow)},
     {Icon::Din, "MIDI", {none}},  // MIDI Config's own page
     {Icon::Info, "SYSTEM", {none}}, // SYSTEM page
 }};
+// CONTROL, where a game controller drives Rhythmer (rhythmer/console/): MIDI's place, which it has no ports for.
+const Door controller_door {Icon::Shift, "CONTROL", ROWS(Settings::StickGesture, Settings::KeyRepeat, Settings::HintBar)};
 #undef ROWS
 constexpr unsigned screen_door = 3, audio_door = 4, midi_door = 6, system_door = 7;
+const Door& door_at(const UiState& ui, unsigned n) { return n == midi_door && ui.console ? controller_door : doors[n % doors.size()]; }
+// File sharing and Reset factory settings live here (step 8): the machine's own rows, not a door's.
 constexpr std::pair<Icon, const char*> system_rows[] {{Icon::Chip, "RENDER"}, {Icon::Speaker, "AUDIO"},
-        {Icon::Card, "CARD"}, {Icon::Plug, "PLUG-INS"}, {Icon::Usb, "USB HOST"}, {Icon::Usb, "DEVICES"}};
-constexpr unsigned usb_host_row = 4, devices_row = 5;
+        {Icon::Card, "CARD"}, {Icon::Plug, "PLUG-INS"}, {Icon::Usb, "USB HOST"}, {Icon::Usb, "DEVICES"},
+        {Icon::Plug, "NETWORK"}, {Icon::Folder, "FILE SHARING"}, {Icon::Undo, "RESET"}};
+constexpr unsigned usb_host_row = 4, devices_row = 5, network_row = 6, sharing_row = 7, reset_row = 8;
 void trouble(Paint& p, float right, float cy, unsigned count);
 
 // Screen Mirror, under SCREEN's rows while it is on: how it goes (the runtime's state). Amber when it waits on the card or failed, and
@@ -118,7 +125,7 @@ unsigned door_rows(const Door& d) { unsigned n = 0; while (n < d.rows.size() && 
 unsigned first_row(unsigned place, unsigned count, unsigned visible) {
     return place < 2 ? 0 : std::min(place - 2, count > visible ? count - visible : 0u);
 }
-const Door& door_of(const UiState& ui) { return doors[ui.settings_door % doors.size()]; }
+const Door& door_of(const UiState& ui) { return door_at(ui, ui.settings_door % doors.size()); }
 // Where the row in hand sits behind its door (0 when it is not one of them).
 unsigned place_of(const UiState& ui) {
     const auto& d = door_of(ui);
@@ -136,7 +143,7 @@ Header settings_header(const Snapshot& s) {
 }
 
 void doors_draw(Paint& p, const Snapshot& s) {
-    frame(p, s, {{"BACK", "", "OPEN"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}, settings_header(s));
+    frame(p, s, SoftKeys {{"BACK", "", "OPEN"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}.with_bright(2), settings_header(s));
     constexpr float gap = 4, w = (zone::width - 2 * zone::pad - 3 * gap) / 4, h = 66, top = zone::picture_y + 4;
     for (unsigned n = 0; n < doors.size(); ++n) {
         float x = zone::pad + (n % 4) * (w + gap), y = top + (n / 4) * (h + gap);
@@ -144,8 +151,8 @@ void doors_draw(Paint& p, const Snapshot& s) {
         p.fill(x, y, w, h, on ? colour::raised : colour::surf, 5);
         if (on) p.fill(x, y, w, 2.5f, colour::text, 1);
         auto c = on ? colour::text : colour::mid;
-        icon(p, doors[n].icon, x + w / 2 - 11, y + 12, 22, c, 1.5f);
-        p.text(doors[n].name, x, y + 42, w, 14, caps_text(c), juce::Justification::centred);
+        icon(p, door_at(s.ui, n).icon, x + w / 2 - 11, y + 12, 22, c, 1.5f);
+        p.text(door_at(s.ui, n).name, x, y + 42, w, 14, caps_text(c), juce::Justification::centred);
     }
 }
 
@@ -166,18 +173,16 @@ void rows_draw(Paint& p, const Snapshot& s) {
     for (unsigned k = 0; k < shown; ++k) {
         unsigned row = unsigned(d.rows[first + k]);
         float y = zone::picture_y + 1 + k * (list_row_h + list_row_gap);
-        bool cursor = row == s.ui.settings_cursor;
-        if (cursor) { p.fill(x, y, w, list_row_h, colour::raised, 3); p.fill(x, y, 2.5f, list_row_h, colour::text, 1); }
-        p.text(Settings::row_name(row), x + 10, y, w / 2, list_row_h, plain(cursor ? colour::text : colour::sec, type::list, cursor ? Weight::Medium : Weight::Regular));
-        bool waits = s.ui.settings_wait_row == int(row); // K1 turned a row that waits for it to rest: that value, amber
+        ListRow r;
+        r.name = Settings::row_name(row);
+        r.current = row == s.ui.settings_cursor;
+        r.waits = s.ui.settings_wait_row == int(row); // K1 turned a row that waits for it to rest: that value, amber
         Settings shown = set;
-        if (waits) shown.set_choice(row, s.ui.settings_wait_value);
-        juce::String value = shown.value_text(row);
-        auto style = plain(waits ? colour::amber : cursor ? colour::text : colour::mid, type::body, Weight::Medium);
-        float vw = p.width(value, style), vx = x + w - 9 - vw;
-        p.text(value, vx, y, vw + 1, list_row_h, style);
+        if (r.waits) shown.set_choice(row, s.ui.settings_wait_value);
+        r.value = shown.value_text(row);
+        const float facts = list_row(p, x, y, w, r);
         if (row == Settings::Palette) // the palette's first track colours
-            for (unsigned t = 0; t < 4; ++t) p.fill(vx - 10 - (4 - t) * 9.5f, y + 8, 7, 7, slot_colour(t), 2);
+            for (unsigned t = 0; t < 4; ++t) p.fill(facts - 4 - (4 - t) * 9.5f, y + 8, 7, 7, slot_colour(t), 2);
     }
     if (count > shown) { // more rows than the screen: a bar in the right margin, an arrow where more waits
         float top = zone::picture_y + 1, height = shown * (list_row_h + list_row_gap) - list_row_gap;
@@ -224,7 +229,7 @@ void rows_draw(Paint& p, const Snapshot& s) {
 bool look_row(unsigned row) { return row == Settings::Palette || row == Settings::Font; }
 void look_draw(Paint& p, const Snapshot& s) {
     bool palette = s.ui.settings_cursor == Settings::Palette;
-    frame(p, s, {{"BACK", "", "KEEP"}, 2, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}, header_of(s));
+    frame(p, s, SoftKeys {{"BACK", "", "KEEP"}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}}.with_bright(2), header_of(s));
     CardSheet m;
     m.chip = "SCREEN";
     m.title = palette ? "Palette" : "Font";
@@ -254,10 +259,10 @@ void settings_draw(Paint& p, const Snapshot& s) {
 void open_door(Context& c) {
     auto& ui = c.ui;
     unsigned n = ui.settings_door % doors.size();
-    if (n == midi_door) { c.open(PageId::MidiConfig); return; }
+    if (n == midi_door && !ui.console) { c.open(PageId::MidiConfig); return; }
     if (n == system_door) { ui.system_view = 0; ui.system_cursor = usb_host_row; c.open(PageId::System); return; }
     ui.settings_in = true;
-    ui.settings_cursor = uint8_t(doors[n].rows[0]);
+    ui.settings_cursor = uint8_t(door_at(ui, n).rows[0]);
 }
 
 void look_turn(Context& c, int delta) {
@@ -317,9 +322,9 @@ void trouble(Paint& p, float right, float cy, unsigned count) {
 
 void machine_draw(Paint& p, const Snapshot& s) {
     const auto& m = s.machine;
-    constexpr float lx = zone::pad + 6, vx = 124, right = zone::width - 12, row_h = 22, top = 4; // six rows fit the picture zone: 4 + 6 * 22
+    constexpr float lx = zone::pad + 6, vx = 132, right = zone::width - 12, row_h = 16, top = 2; // nine rows fit the picture zone: 2 + 9 * 16
     auto value = [&](float y, const juce::String& text, juce::Colour c) {
-        p.text(text, right - 90, y, 90, 18, plain(c, type::body, Weight::SemiBold), juce::Justification::centredRight);
+        p.text(text, right - 90, y - 2, 90, 18, plain(c, type::body, Weight::SemiBold), juce::Justification::centredRight);
     };
     auto bar = [&](float x, float y, float w, float fill, juce::Colour c) {
         p.fill(x, y, w, 4, colour::line, 2);
@@ -329,42 +334,42 @@ void machine_draw(Paint& p, const Snapshot& s) {
     for (unsigned r = 0; r < n_rows; ++r) {
         float y = zone::picture_y + top + r * row_h;
         bool cursor = r == s.ui.system_cursor;
-        if (cursor) { p.fill(zone::pad, y - 1, zone::width - 2 * zone::pad, row_h - 2, colour::raised, 4); p.fill(zone::pad, y - 1, 2.5f, row_h - 2, colour::text, 1); }
-        icon(p, system_rows[r].first, lx, y + 3, 16, cursor ? colour::text : colour::sec, 1.4f);
-        p.text(system_rows[r].second, lx + 26, y + 4, 80, 14, caps_text(cursor ? colour::text : colour::mid));
+        if (cursor) { p.fill(zone::pad, y, zone::width - 2 * zone::pad, row_h - 1, colour::raised, 4); p.fill(zone::pad, y, 2.5f, row_h - 1, colour::text, 1); }
+        icon(p, system_rows[r].first, lx, y + 2, 14, cursor ? colour::text : colour::sec, 1.4f);
+        p.text(system_rows[r].second, lx + 26, y + 2, 84, 14, caps_text(cursor ? colour::text : colour::mid));
     }
     // RENDER: each core's load as a meter, and the audio blocks' share of their time.
     float y = zone::picture_y + top;
     for (unsigned c = 0; c < m.cores; ++c) {
         float load = m.core_load[c] / 100.0f, x = vx + c * 12;
-        p.fill(x, y, 8, 18, colour::line, 2);
-        p.fill(x, y + 18 * (1 - std::clamp(load, 0.0f, 1.0f)), 8, 18 * std::clamp(load, 0.0f, 1.0f), load_colour(load), 2);
+        p.fill(x, y + 2, 8, 14, colour::line, 2);
+        p.fill(x, y + 2 + 14 * (1 - std::clamp(load, 0.0f, 1.0f)), 8, 14 * std::clamp(load, 0.0f, 1.0f), load_colour(load), 2);
     }
     value(y + 2, juce::String(int(std::lround(m.render_load * 100))) + " %", load_colour(m.render_load));
     // AUDIO: the rate and the buffer; its dropouts in amber, a check while there are none.
     y += row_h;
     juce::String rate = juce::String(s.audio_rate / 1000.0, s.audio_rate % 1000 ? 1 : 0) + " kHz" + juce::String::fromUTF8(" \xc2\xb7 ")
                       + juce::String(audio_frames * s.audio_periods);
-    p.text(rate, vx, y + 2, 120, 18, plain(colour::sec, type::body));
-    if (s.audio_xruns) trouble(p, right, y + 11, s.audio_xruns);
-    else icon(p, Icon::Check, right - 14, y + 4, 14, colour::play, 1.8f);
+    p.text(rate, vx, y, 120, 18, plain(colour::sec, type::body));
+    if (s.audio_xruns) trouble(p, right, y + 9, s.audio_xruns);
+    else icon(p, Icon::Check, right - 14, y + 2, 14, colour::play, 1.8f);
     // CARD: room on it; the times it could not stream a sample in time, in amber.
     y += row_h;
     if (!m.card || !m.card_total) {
-        p.text("No card", vx, y + 2, 120, 18, plain(colour::mid, type::body));
+        p.text("No card", vx, y, 120, 18, plain(colour::mid, type::body));
     } else {
         float used = 1 - float(double(m.card_free) / double(m.card_total));
-        bar(vx, y + 9, m.stream_late ? 84 : 120, used, colour::sec);
-        if (m.stream_late) trouble(p, vx + 124, y + 11, m.stream_late);
+        bar(vx, y + 7, m.stream_late ? 84 : 120, used, colour::sec);
+        if (m.stream_late) trouble(p, vx + 124, y + 9, m.stream_late);
         value(y + 2, space_text(m.card_free), colour::text);
     }
     // PLUG-INS: how many, and their share of the audio time.
     y += row_h;
     if (!m.plugins) {
-        p.text("None", vx, y + 2, 120, 18, plain(colour::mid, type::body));
+        p.text("None", vx, y, 120, 18, plain(colour::mid, type::body));
     } else {
-        p.text(juce::String(m.plugins), vx, y + 2, 16, 18, plain(colour::sec, type::body));
-        bar(vx + 18, y + 9, 102, m.plugins_load, colour::sec);
+        p.text(juce::String(m.plugins), vx, y, 16, 18, plain(colour::sec, type::body));
+        bar(vx + 18, y + 7, 102, m.plugins_load, colour::sec);
         value(y + 2, juce::String(int(std::lround(m.plugins_load * 100))) + " %", load_colour(m.plugins_load));
     }
     // USB HOST: the USB-C port a host or a device, switched on the service thread (shell/usb_host.h).
@@ -372,8 +377,8 @@ void machine_draw(Paint& p, const Snapshot& s) {
     bool cursor = s.ui.system_cursor == usb_host_row;
     juce::String usb_host = juce::String(s.ui.settings.value_text(Settings::UsbPort));
     auto style = plain(cursor ? colour::text : colour::mid, type::body, Weight::SemiBold);
-    p.text(usb_host, vx, y + 2, 120, 18, style);
-    p.text(cursor ? "<  >" : "", vx + 80, y + 2, 60, 18, plain(colour::dim, type::small));
+    p.text(usb_host, vx, y, 120, 18, style);
+    p.text(cursor ? "<  >" : "", vx + 80, y, 60, 18, plain(colour::dim, type::small));
     // DEVICES: how many devices are on the port, hubs not counted
     y += row_h;
     // the first one's name, and how many more
@@ -381,7 +386,21 @@ void machine_draw(Paint& p, const Snapshot& s) {
     if (m.usb_devices > 1) devices += " +" + juce::String(m.usb_devices - 1);
     auto device_style = plain(m.usb_devices ? colour::text : colour::sec, type::body);
     float device_w = right - vx;
-    p.text(devices, vx, y + 2, device_w, 18, p.fit(devices, device_style, device_w, type::floor));
+    p.text(devices, vx, y, device_w, 18, p.fit(devices, device_style, device_w, type::floor));
+    // NETWORK: the USB Ethernet adapter's or the iPhone's address, or what it waits for.
+    y += row_h;
+    juce::String network = m.network.empty() ? juce::String("No adapter") : juce::String(m.network);
+    p.text(network, vx, y, device_w, 18, p.fit(network, plain(m.network_online ? colour::text : colour::sec, type::body), device_w, type::floor));
+    // FILE SHARING: the card shared on the network (Minus / Plus), as Settings' File sharing row was.
+    y += row_h;
+    cursor = s.ui.system_cursor == sharing_row;
+    style = plain(cursor ? colour::text : colour::mid, type::body, Weight::SemiBold);
+    p.text(juce::String(s.ui.settings.value_text(Settings::FileSharingRow)), vx, y, 120, 18, style);
+    p.text(cursor ? "<  >" : "", vx + 80, y, 60, 18, plain(colour::dim, type::small));
+    // RESET: every setting back to factory (Push asks first); projects stay.
+    y += row_h;
+    cursor = s.ui.system_cursor == reset_row;
+    p.text(cursor ? "PUSH" : "Factory settings", vx, y, right - vx, 18, cursor ? caps_text(colour::rec) : plain(colour::mid, type::body));
 }
 
 void credits_draw(Paint& p) {
@@ -423,13 +442,16 @@ void system_soft(Context& c, int key) {
     if (key == 0) c.back();
     else if (key == 2) c.ui.system_view = uint8_t((c.ui.system_view + 1) % 2);
 }
-void system_push(Context& c) { // Push on DEVICES: the USB DEVICE page
-    if (c.ui.system_view || c.ui.system_cursor != devices_row) return;
-    c.open(PageId::UsbDevice);
+void system_push(Context& c) { // Push on DEVICES: the USB DEVICE page; on NETWORK: the NETWORK page; on RESET: factory settings, asked first
+    if (c.ui.system_view) return;
+    if (c.ui.system_cursor == devices_row) c.open(PageId::UsbDevice);
+    else if (c.ui.system_cursor == network_row) c.open(PageId::Network);
+    else if (c.ui.system_cursor == reset_row) ask(c, UiState::Ask::ResetSettings, 0);
 }
-void system_nudge(Context& c, int way) { // Minus / Plus on the USB HOST row: asks for the switch
-    if (c.ui.system_view || c.ui.system_cursor != usb_host_row) return;
-    c.change_setting(Settings::UsbPort, way);
+void system_nudge(Context& c, int way) { // Minus / Plus on USB HOST (asks for the switch) and SHARING
+    if (c.ui.system_view) return;
+    if (c.ui.system_cursor == usb_host_row) c.change_setting(Settings::UsbPort, way);
+    else if (c.ui.system_cursor == sharing_row) c.change_setting(Settings::FileSharingRow, way);
 }
 
 // USB DEVICE (SYSTEM, DEVICES, Push): the USB audio device on the port while it is a USB host. Its name and rate, what
@@ -439,8 +461,7 @@ void usb_device_draw(Paint& p, const Snapshot& s) {
     Header h = header_of(s);
     h.left.push_back(chip(Icon::Usb, "USB DEVICE", colour::text));
     h.right.push_back(label(s.project.name));
-    SoftKeys keys {{"BACK", "", ""}, 0, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
-    frame(p, s, keys, h);
+    frame(p, s, SoftKeys {{"BACK", "", ""}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}}.with_bright(0), h);
     const auto& m = s.machine;
     constexpr float x = zone::pad + 6, right = zone::width - 12;
     if (m.usb_cards.empty()) {
@@ -491,10 +512,58 @@ void usb_device_nudge(Context& c, int way) { // Minus / Plus: the card turned la
     unsigned card = c.ui.turning >= 0 && c.ui.turning < 3 ? unsigned(c.ui.turning) : 0;
     c.change_setting(Settings::UsbDevOut + card, way);
 }
+
+// NETWORK (SYSTEM, NETWORK, Push): where the web page is on the network of a USB Ethernet adapter or an iPhone, and the
+// PIN it asks for (net/page_access.h), while that is online; else the one thing it waits for, with none the two ways. B3 another PIN, which signs every
+// browser out.
+void network_draw(Paint& p, const Snapshot& s) {
+    const auto& m = s.machine;
+    const bool online = m.network_online && m.network_pin.size() == 6;
+    Header h = header_of(s);
+    h.left.push_back(chip(Icon::Plug, "NETWORK", colour::text));
+    h.right.push_back(label(s.project.name));
+    SoftKeys keys {{"BACK", "", online ? "NEW PIN" : ""}, -1, colour::text, {KeyIcon::Back, KeyIcon::None, KeyIcon::None}};
+    keys.bright = online ? 1 | 4 : 1;
+    frame(p, s, keys, h);
+    if (!online) {
+        icon(p, Icon::Plug, zone::width / 2 - 10, zone::picture_y + 40, 20, colour::mid, 1.4f);
+        juce::String words = s.ui.settings.usb_port != 1 ? juce::String("USB host is Off")
+                             : m.network.empty()         ? juce::String("No adapter") : juce::String(m.network);
+        p.text(words, 0, zone::picture_y + 70, zone::width, 18, plain(colour::sec, type::body), juce::Justification::centred);
+        if (words == "No adapter" || s.ui.settings.usb_port != 1)
+            p.text("USB Ethernet adapter or iPhone, in a powered hub", 0, zone::picture_y + 90, zone::width, 16, plain(colour::mid, type::small), juce::Justification::centred);
+        return;
+    }
+    constexpr float x = zone::pad + 6, vx = 88, w = zone::width - 12 - vx;
+    auto word = [&](float y, const char* name) { p.text(name, x, y, vx - x, 24, caps_text(colour::mid)); };
+    juce::String address(m.network), pin(m.network_pin);
+    word(zone::picture_y + 10, "ADDRESS");
+    p.text(address, vx, zone::picture_y + 10, w, 24, p.fit(address, plain(colour::text, type::title, Weight::SemiBold), w, type::floor));
+    word(zone::picture_y + 38, "OR");
+    p.text("rhythmer.local", vx, zone::picture_y + 38, w, 24, plain(colour::sec, type::list));
+    p.text("PIN", x, zone::picture_y + 84, vx - x, 36, caps_text(colour::mid));
+    p.text(pin.substring(0, 3) + " " + pin.substring(3), vx, zone::picture_y + 84, w, 36, plain(colour::text, type::hero, Weight::SemiBold));
+}
+void network_soft(Context& c, int key) {
+    if (key == 0) c.back();
+    else if (key == 2) c.new_network_pin();
+}
 } // namespace
 
 const PageSpec system_page {system_draw, play_pad, system_wheel, system_push, system_soft, system_nudge};
+const PageSpec network_page {network_draw, play_pad, no_wheel, no_push, network_soft, [](Context&, int) {}};
 const PageSpec usb_device_page {usb_device_draw, play_pad, usb_device_wheel, no_push, usb_device_soft, usb_device_nudge};
+
+unsigned settings_doors() { return unsigned(doors.size()); }
+const char* settings_door_name(const UiState& ui, unsigned door) { return door_at(ui, door).name; }
+std::vector<uint8_t> settings_door_rows(const UiState& ui, unsigned door) {
+    std::vector<uint8_t> out;
+    for (auto row : door_at(ui, door).rows) {
+        if (row == none) break;
+        out.push_back(uint8_t(row));
+    }
+    return out;
+}
 
 const PageSpec settings_page {settings_draw, play_pad, settings_wheel, settings_push, settings_soft, settings_nudge};
 } // namespace rhythmer

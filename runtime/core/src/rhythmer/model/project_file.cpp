@@ -137,6 +137,33 @@ void read_chain(Reader& r, Chain& chain) {
         for (auto& v : s.params) v = int16_t(r.i16());
     }
 }
+// A mixer strip's values, as STRP and a bank's effects keep them.
+void write_strip(Writer& w, const Strip& s) {
+    w.i16(s.trim); w.u8(s.width); w.u8(s.eq_on);
+    w.u8(eq_bands); for (auto g : s.eq) w.i16(g);
+    w.u8(s.comp_on); w.u8(s.comp_amount); w.u8(s.comp_ratio); w.u8(s.comp_speed); w.u8(s.comp_key); w.u8(s.comp_mix);
+    w.i16(s.comp_gain);
+}
+Strip read_strip(Reader& r) {
+    Strip s;
+    s.trim = int16_t(std::clamp(r.i16(), -trim_range, trim_range));
+    s.width = uint8_t(std::min(width_max, r.u8()));
+    s.eq_on = r.u8() != 0;
+    unsigned bands = r.u8();
+    for (unsigned b = 0; b < bands && r.ok; ++b) {
+        int g = std::clamp(r.i16(), -eq_range, eq_range);
+        if (b < eq_bands) s.eq[b] = int16_t(g);
+    }
+    s.comp_on = r.u8() != 0;
+    s.comp_amount = uint8_t(std::min(comp_amount_max, r.u8()));
+    s.comp_ratio = uint8_t(std::clamp(r.u8(), comp_ratio_min, comp_ratio_max));
+    unsigned speed = r.u8(), key = r.u8();
+    s.comp_speed = uint8_t(speed < unsigned(CompSpeed::Count) ? speed : unsigned(CompSpeed::Medium));
+    s.comp_key = uint8_t(key < fx_key_count ? key : 0);
+    s.comp_mix = uint8_t(std::min(100u, r.u8()));
+    s.comp_gain = int16_t(std::clamp(r.i16(), comp_gain_min, comp_gain_max));
+    return s;
+}
 // One kit pad's sound: the same record in TRAK (banks A-D) and KITX (E-H).
 void write_pad(Writer& w, unsigned n, const PadSound& pad) {
     w.u8(n); w.u16(pad.sample); w.u32(pad.start); w.u32(pad.end); w.i16(pad.pitch); w.i16(pad.fine); w.u8(pad.level);
@@ -182,8 +209,55 @@ void read_pad4(Reader& r, PadSound* pads, unsigned count) {
     pad.beats = uint8_t(std::min(max_pad_beats, r.u8()));
     pad.gain = int16_t(std::clamp(r.i16(), -2000, 6000));
 }
+// The note of the part a pad plays (PadSound::note), of its region as the file has it: PNOT, and a bank's BNOT.
+bool keeps_note(const PadSound& pad) { return pad.used() && pad.note.keyed && pad.part_noted(); }
+void write_note(Writer& w, unsigned n, const PadSound& pad) { w.u8(n); w.u8(uint8_t(pad.note.root)); w.u8(uint8_t(pad.note.cents)); }
+void read_note(Reader& r, PadSound* pads, unsigned count) {
+    const unsigned n = r.u8();
+    const int root = int8_t(r.u8()), cents = int8_t(r.u8());
+    if (!r.ok || n >= count) return;
+    pads[n].part_moved();
+    if (root < root_none || root > 11) return; // found again
+    pads[n].note.root = int8_t(root);
+    pads[n].note.cents = root < 0 ? cents_unread : int8_t(std::clamp(cents, -50, 50));
+}
+
+// A pad whose loop is ping-pong (PPNG, BPNG): its number.
+bool keeps_pong(const PadSound& pad) { return pad.used() && pad.loop && pad.pong; }
+
+// A pad on Quantum (PQNT, BQNT): pad, whether its tail was found, and the loop: its start and end (44.1 kHz frames and
+// 65536ths), the crossfade, the fade made up, the crossfade's kind. The region is the pad's.
+bool keeps_quantum(const PadSound& pad) { return pad.used() && pad.loop && pad.quantum; }
+void write_quantum(Writer& w, unsigned n, const PadSound& pad) {
+    const bool known = pad.tail_known();
+    w.u8(n); w.u8(known ? unsigned(pad.tail.is) : 0);
+    for (double at : {pad.tail.start, pad.tail.end}) {
+        const uint64_t fixed = known ? uint64_t(std::llround(std::max(0.0, at) * 65536.0)) : 0;
+        w.u32(uint32_t(fixed >> 16)); w.u16(unsigned(fixed & 0xffff));
+    }
+    w.u16(pad.tail.fade); w.i16(pad.tail.gain); w.u8(pad.tail.equal);
+}
+void read_quantum(Reader& r, PadSound* pads, unsigned count) {
+    const unsigned n = r.u8(), is = r.u8();
+    double at[2];
+    for (double& one : at) { const uint32_t whole = r.u32(); one = whole + r.u16() / 65536.0; }
+    const unsigned fade = r.u16();
+    const int gain = r.i16();
+    const bool equal = r.u8() != 0;
+    if (!r.ok || n >= count) return;
+    auto& pad = pads[n];
+    pad.quantum = true;
+    pad.tail = {};
+    if (is > unsigned(QuantumLoop::Is::None) || (is == unsigned(QuantumLoop::Is::Found) && !(at[1] > at[0]))) return; // found again
+    pad.tail.is = QuantumLoop::Is(is);
+    pad.tail.start = at[0]; pad.tail.end = at[1];
+    pad.tail.from = pad.start; pad.tail.to = pad.end; pad.tail.sample = pad.sample;
+    pad.tail.fade = uint16_t(fade); pad.tail.gain = int16_t(std::clamp(gain, 0, 7000)); pad.tail.equal = equal;
+}
+
 // A kit pad's layers (roadmap P3), in LAYR: how a hit picks, layer 1's
-// velocities, then layers 2-4 as they are set. Older builds skip the section
+// velocities, then layers 2-4, or up to the last one set past them (2-8), as
+// they are set. Builds of four layers read the first four; older ones skip the section
 // and play layer 1 alone; older files have no layers.
 // A pad's cloud (PCLD, BCLD): pad, on or off, position, size, density, scan, spread.
 void write_cloud(Writer& w, unsigned n, const PadSound& pad) {
@@ -203,8 +277,11 @@ void read_cloud(Reader& r, PadSound* pads, unsigned count) {
 
 void write_layers(Writer& w, unsigned n, const PadSound& pad) {
     w.u8(n); w.u8(unsigned(pad.layer_play)); w.u8(pad.low_velocity); w.u8(pad.high_velocity);
-    w.u8(pad_layers - 1);
-    for (const auto& l : pad.layers) {
+    unsigned count = 3; // a pad of four layers or fewer is written as builds of four wrote it
+    for (unsigned k = count; k < pad.layers.size(); ++k) if (pad.layers[k].used()) count = k + 1;
+    w.u8(count);
+    for (unsigned k = 0; k < count; ++k) {
+        const auto& l = pad.layers[k];
         w.u16(l.sample); w.u32(l.start); w.u32(l.end); w.i16(l.pitch); w.i16(l.fine); w.i16(l.gain); w.i16(l.pan);
         w.u8(l.low); w.u8(l.high);
     }
@@ -251,6 +328,9 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     at = w.begin("KGVR"); // saved with keygroup tracks: an instrument on a kit pad is one on purpose (no migration)
     w.u8(1);
     w.end(at);
+    at = w.begin("SWVR"); // saved since a pattern's swing plays at any strength (model/pattern.h Feel::swing): no migration
+    w.u8(1);
+    w.end(at);
     for (unsigned t = 0; t < track_count; ++t) {
         const auto& tr = project.tracks[t];
         at = w.begin("TRAK");
@@ -279,7 +359,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             const auto& pattern = patterns.at[t][p];
             bool plain = pattern.length == 16 * sixteenth_ticks && pattern.division == Division::Sixteenth && pattern.events.empty() &&
                          pattern.motion.empty() && pattern.lanes.empty() && pattern.feel == Feel {} && pattern.euclids.empty() &&
-                         pattern.punches.empty() && !pattern.program && pattern.free && pattern.tempos.empty(); // not written: an empty Free pattern of a bar
+                         pattern.punches.empty() && !pattern.program && !pattern.follow.on() && pattern.free && pattern.tempos.empty(); // not written: an empty Free pattern of a bar
             if (plain) continue;
             at = w.begin("EVNT");
             w.u8(t); w.u8(p); w.u32(pattern.length); w.u8(unsigned(pattern.division));
@@ -422,15 +502,16 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
                 w.end(at);
             }
             // Motion (roadmap P1): the pattern's own points at their ticks, locks with their hold. The mixer strip's lanes
-            // (model/strip.h) in MOTS, the same records, which older builds skip (they took 206.. for a pad's values).
+            // (model/strip.h), Flex Beat's and the track mute's in MOTS, the same records, which older builds skip (they took 206.. for a pad's
+            // values; those with the strip's lanes leave Flex Beat's points out).
             for (bool strip_lanes : {false, true}) {
                 uint32_t count = 0;
-                for (const auto& m : pattern.motion) count += is_strip_lane(m.param) == strip_lanes;
+                for (const auto& m : pattern.motion) count += is_late_lane(m.param) == strip_lanes;
                 if (!count) continue;
                 at = w.begin(strip_lanes ? "MOTS" : "MOTK");
                 w.u8(t); w.u8(p); w.u32(count);
                 for (const auto& m : pattern.motion)
-                    if (is_strip_lane(m.param) == strip_lanes) { w.u32(m.tick); w.u8(m.param); w.u8(m.pad); w.i16(m.value); w.u16(std::min<uint32_t>(m.hold, 0xffff)); }
+                    if (is_late_lane(m.param) == strip_lanes) { w.u32(m.tick); w.u8(m.param); w.u8(m.pad); w.i16(m.value); w.u16(std::min<uint32_t>(m.hold, 0xffff)); }
                 w.end(at);
             }
             uint32_t long_holds = 0;
@@ -656,7 +737,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     { // Compressors and Gates keyed by another track or bus (roadmap P4): chain, slot, key
         unsigned keyed = 0;
         for (unsigned n = 0; n < mix_chain_count; ++n) for (const auto& s : project.chain(n).slots) keyed += s.used() && s.key;
-        if (keyed) { // the submixes' chains (25-32) and keys (21-28) are past what older builds read, which skip them
+        if (keyed) { // the submixes' chains (25-32), the input's (33) and keys (21-28) are past what older builds read, which skip them
             at = w.begin("FXKY");
             w.u16(keyed);
             for (unsigned n = 0; n < mix_chain_count; ++n)
@@ -675,6 +756,26 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].loop_xfade) { w.u8(n); w.u8(tr.pads[n].loop_xfade); }
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // kit pads whose loop is ping-pong
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += keeps_pong(pad);
+        if (!used) continue;
+        at = w.begin("PPNG");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (keeps_pong(tr.pads[n])) w.u8(n);
+        w.end(at);
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // kit pads whose tail is held (Quantum)
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += keeps_quantum(pad);
+        if (!used) continue;
+        at = w.begin("PQNT");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (keeps_quantum(tr.pads[n])) write_quantum(w, n, tr.pads[n]);
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // kit pads in a colour of their own (Stage's COLOUR, an MPC kit's): pad, 0xRRGGBB
         const auto& tr = project.tracks[t];
         unsigned used = 0;
@@ -683,6 +784,16 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         at = w.begin("PCOL");
         w.u8(t); w.u8(used);
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].colour) { w.u8(n); w.u32(tr.pads[n].colour); }
+        w.end(at);
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // the notes of the parts pads play: pad, root, cents (PadSound::note)
+        const auto& tr = project.tracks[t];
+        unsigned noted = 0;
+        for (const auto& pad : tr.pads) noted += keeps_note(pad);
+        if (!noted) continue;
+        at = w.begin("PNOT");
+        w.u8(t); w.u8(noted);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (keeps_note(tr.pads[n])) write_note(w, n, tr.pads[n]);
         w.end(at);
     }
     for (unsigned t = 0; t < track_count; ++t) { // the colours kit pads' MPC kits brought (COLOUR's Kit): pad, 0xRRGGBB
@@ -920,15 +1031,18 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         const auto& s = project.strip(n);
         if (s.flat()) continue;
         at = w.begin("STRP");
-        w.u8(n); w.i16(s.trim); w.u8(s.width); w.u8(s.eq_on);
-        w.u8(eq_bands); for (auto g : s.eq) w.i16(g);
-        w.u8(s.comp_on); w.u8(s.comp_amount); w.u8(s.comp_ratio); w.u8(s.comp_speed); w.u8(s.comp_key); w.u8(s.comp_mix);
-        w.i16(s.comp_gain);
+        w.u8(n); write_strip(w, s);
         w.end(at);
     }
     if (project.input_wet) { // the mixer's input recorded after its strip
         at = w.begin("INWT");
         w.u8(1);
+        w.end(at);
+    }
+    if (project.input_fx.count()) { // the mixer's input's chain; its keys are FXKY's
+        at = w.begin("INFX");
+        w.u8(1); // the section's version
+        write_chain(w, project.input_fx);
         w.end(at);
     }
     if (std::any_of(project.tracks.begin(), project.tracks.end(), [](const Track& t) { return t.mix.out != out_master; })) {
@@ -1077,9 +1191,24 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u8(t); w.u8(tr.plugin);
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // a track's MIDI FX (model/note_fx.h), when it has any; a kit's as version 2, which 0.17.0 skips
+        const auto& chain = project.tracks[t].note_fx;
+        if (!chain.count()) continue;
+        at = w.begin("MIFX");
+        w.u8(project.tracks[t].engine == EngineKind::Sampler ? 2 : 1); w.u8(t); w.u8(chain.count()); // the section's version
+        for (unsigned n = 0; n < chain.count(); ++n) {
+            const auto& slot = chain.slots[n];
+            w.u8(unsigned(slot.kind)); w.u8(slot.bypass ? 1 : 0);
+            for (auto v : slot.params) w.i16(v);
+        }
+        w.end(at);
+    }
     for (unsigned e = 0; e < max_plugins; ++e) { // the plug-ins: the entry, its path, its state as it saved itself
         const auto& ref = project.plugins[e];
-        if (!ref.used()) continue;
+        // Only one something plays, or the one the Knob FX insert keeps for a VST2: a removed effect's entry (kept
+        // while the project is open, for undo) is not written, and does not come back with the file.
+        const bool kept = plugin_used_by(project, e) || (project.stock_knob.on && project.stock_knob.plugin == e);
+        if (!ref.used() || !kept) continue;
         at = w.begin("PLUG");
         size_t length = std::strlen(ref.path);
         w.u8(e); w.u16(unsigned(length));
@@ -1145,6 +1274,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             w.text(p.file.c_str());
             w.u32(p.rate);
             w.u8(p.sends); // after what older builds read: the buses its pad sends ride along for
+            w.u32(uint32_t(p.sound)); w.u32(uint32_t(p.sound >> 32)); // and after that
             w.end(at);
         }
     if (prints)
@@ -1171,6 +1301,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     auto ticks = [&](uint64_t v) { return (v * ticks_per_quarter + file_ticks / 2) / file_ticks; };
     auto signed_ticks = [&](int64_t v) { return int64_t(std::llround(double(v) * ticks_per_quarter / file_ticks)); };
     bool keygroups_known = false; // KGVR: saved since keygroup tracks
+    bool swing_known = false;     // SWVR: saved since a pattern's swing plays at any strength
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
     std::array<std::bitset<pattern_count>, track_count> played_on; // KEPT: patterns whose punches may reach past their end
@@ -1180,6 +1311,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     std::array<bool, track_count> pad4 {};  // tracks whose pads had a PAD4 section
     std::array<bool, track_count> programs {}; // tracks whose patterns' programs came in PPRG
     std::array<uint8_t, track_count> legacy {}; // tracks of a synth or kit Rhythmer no longer has (legacy_engine)
+    std::array<bool, track_count> first_note_fx {}; // tracks whose MIDI FX came as version 1 (MIFX)
     // Motion before roadmap P1 (MOT2, MOTP, MOTW: the project's, on sixteenths; MOTN: steps of each pattern's division),
     // laid into the patterns at the end, once their lengths and divisions are known.
     struct LegacyMotion { uint8_t track = 0, pattern = 0, param = 0, pad = 0; uint16_t step = 0; int16_t value = 0; bool division = false; };
@@ -1248,6 +1380,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             file_ticks = std::max(1u, r.u16());
         } else if (name == "KGVR") {
             keygroups_known = r.u8() >= 1;
+        } else if (name == "SWVR") {
+            swing_known = r.u8() >= 1;
         } else if (name == "KITX") {
             unsigned t = r.u8();
             if (t >= track_count) continue;
@@ -1448,6 +1582,17 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 unsigned n = r.u8(), ms = r.u8();
                 project->tracks[t].pads[n % sampler_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade));
             }
+        } else if (name == "PPNG") { // ping-pong loops; without it they are plain ones
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k)
+                if (const unsigned n = r.u8(); r.ok && n < sampler_pads) project->tracks[t].pads[n].pong = true;
+        } else if (name == "PQNT") { // pads on Quantum; without it their loop is a plain one
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k) read_quantum(r, project->tracks[t].pads.data(), sampler_pads);
         } else if (name == "PCOL") { // kit pads' own colours; without it every pad lights in its track's
             unsigned t = r.u8();
             if (t >= track_count) continue;
@@ -1457,6 +1602,11 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 uint32_t colour = r.u32() & 0xFFFFFF;
                 if (r.ok) project->tracks[t].pads[n % sampler_pads].colour = colour;
             }
+        } else if (name == "PNOT") { // the notes of the parts pads play; without it each plays by its sample's note
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned noted = r.u8();
+            for (unsigned k = 0; k < noted && r.ok; ++k) read_note(r, project->tracks[t].pads.data(), sampler_pads);
         } else if (name == "PKCL") { // the colours kit pads' MPC kits brought; without it COLOUR's Kit is the pad's colour while it is one of a kit
             unsigned t = r.u8();
             if (t >= track_count) continue;
@@ -1747,7 +1897,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 if (r.ok) pattern.set_lane_length(key, uint32_t(std::min<uint64_t>(ticks(lane), max_pattern_ticks))); // EVNT came first: the pattern's length is known
             }
         } else if (name == "MOTK" || name == "MOTS") { // Motion (roadmap P1): a pattern's points at their ticks
-            // (MOTS: the mixer strip's lanes, after MOTK, joining its points)
+            // (MOTS: the mixer strip's lanes and Flex Beat's, after MOTK, joining its points)
             unsigned t = r.u8(), p = r.u8();
             if (t >= track_count || p >= pattern_count) continue;
             auto& pattern = patterns->at[t][p];
@@ -1762,7 +1912,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 m.param = uint8_t(r.u8()); m.pad = uint8_t(r.u8() % sampler_pads); m.value = int16_t(r.i16());
                 unsigned hold = r.u16();
                 m.hold = hold ? note_ticks(ticks(hold)) : 0;
-                if (r.ok && is_strip_lane(m.param) == strip_lanes) pattern.motion.push_back(m);
+                if (r.ok && is_late_lane(m.param) == strip_lanes) pattern.motion.push_back(m);
             }
             pattern.sort_motion();
         } else if (name == "MHLD") { // locks held longer than MOTK holds (after MOTK and MOTS): by tick and lane
@@ -1824,26 +1974,19 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             if (r.ok && t < track_count) project->tracks[t].mix.sends = sends;
         } else if (name == "STRP") { // a mixer strip; without it the channel's is flat
             unsigned n = r.u8();
-            Strip s;
-            s.trim = int16_t(std::clamp(r.i16(), -trim_range, trim_range));
-            s.width = uint8_t(std::min(width_max, r.u8()));
-            s.eq_on = r.u8() != 0;
-            unsigned bands = r.u8();
-            for (unsigned b = 0; b < bands && r.ok; ++b) {
-                int g = std::clamp(r.i16(), -eq_range, eq_range);
-                if (b < eq_bands) s.eq[b] = int16_t(g);
-            }
-            s.comp_on = r.u8() != 0;
-            s.comp_amount = uint8_t(std::min(comp_amount_max, r.u8()));
-            s.comp_ratio = uint8_t(std::clamp(r.u8(), comp_ratio_min, comp_ratio_max));
-            unsigned speed = r.u8(), key = r.u8();
-            s.comp_speed = uint8_t(speed < unsigned(CompSpeed::Count) ? speed : unsigned(CompSpeed::Medium));
-            s.comp_key = uint8_t(key < fx_key_count ? key : 0);
-            s.comp_mix = uint8_t(std::min(100u, r.u8()));
-            s.comp_gain = int16_t(std::clamp(r.i16(), comp_gain_min, comp_gain_max));
+            const Strip s = read_strip(r);
             if (r.ok && n < strip_channels) project->strip(n) = s;
         } else if (name == "INWT") { // the mixer's input recorded after its strip; without it, before
             project->input_wet = r.u8() != 0;
+        } else if (name == "INFX") { // the mixer's input's chain; without it, none
+            const unsigned version = r.u8();
+            Chain chain;
+            read_chain(r, chain);
+            if (r.ok && version >= 1) {
+                chain.size = track_slots;
+                for (unsigned k = 0; k < max_slots; ++k) chain.slots[k].key = project->input_fx.slots[k].key; // FXKY's, if it came first
+                project->input_fx = chain;
+            }
         } else if (name == "OUTS") { // the tracks' outputs; without it every track plays into the master
             unsigned count = r.u8();
             for (unsigned t = 0; t < count && r.ok; ++t) {
@@ -2008,6 +2151,24 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 project->tracks[t].engine = EngineKind::Plugin;
                 project->tracks[t].plugin = uint8_t(entry < max_plugins ? entry : no_plugin);
             }
+        } else if (name == "MIFX") { // a track's MIDI FX; a version past the second is skipped
+            unsigned version = r.u8(), t = r.u8(), count = r.u8();
+            if (!r.ok || version < 1 || version > 2 || t >= track_count) continue;
+            NoteFxChain chain;
+            bool stop = false; // a kind this build does not know ends the chain: the slots after it are left out
+            for (unsigned n = 0; n < count && r.ok; ++n) {
+                NoteFxSlot slot;
+                unsigned kind = r.u8();
+                slot.bypass = r.u8() != 0;
+                for (auto& v : slot.params) v = r.i16();
+                if (!r.ok || stop || n >= note_fx_slots) continue;
+                if (kind == 0 || kind >= unsigned(NoteFxKind::Count)) { stop = true; continue; }
+                slot.kind = NoteFxKind(kind);
+                clamp_note_fx(slot);
+                chain.slots[n] = slot;
+            }
+            project->tracks[t].note_fx = chain;
+            first_note_fx[t] = version == 1;
         } else if (name == "PLUG") {
             unsigned e = r.u8(), length = r.u16();
             char path[plugin_path_length] {};
@@ -2076,6 +2237,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             p.file = file;
             p.rate = r.u32();
             if (!r.done()) p.sends = uint8_t(r.u8() & 15); // a kit's pad sends beside it; none before they were kept
+            if (!r.done()) { low = r.u32(); p.sound = uint64_t(low) | uint64_t(r.u32()) << 32; }
             if (!r.ok || p.rate < 8000 || p.track >= track_count || p.pattern >= pattern_count || tap > 1 || tail > 2 || p.file.empty()) continue;
             p.tap = PrintTap(tap); p.tail = PrintTail(tail);
             prints.put(p);
@@ -2219,6 +2381,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     for (unsigned t = 0; t < track_count; ++t) // PROPHET, CZ and SID as their plug-ins; FM6 and the 909 empty, patterns kept
         for (const auto& synth : legacy_synths)
             if (legacy[t] == synth.engine) open_as_plugin(*project, t, synth, file_version, plugin_states);
+    for (unsigned t = 0; t < track_count; ++t) // left over from before the track was a kit, where it was never heard
+        if (first_note_fx[t] && project->tracks[t].engine == EngineKind::Sampler) project->tracks[t].note_fx = {};
     for (unsigned t = 0; t < track_count; ++t) { // a MIDI track's P1-P16 programs: from TRAK's values when no PPRG came
         auto& tr = project->tracks[t];
         for (unsigned p = 0; p < legacy_patterns; ++p) {
@@ -2241,6 +2405,13 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     // From before sequence links: each scene with notes, a name, tempo or colour plays its column, as it did.
     if (!links_known) keep_columns(*project, *patterns);
     if (!mutes_known) mutes_from_mix(*project); // from before scenes kept mutes: each keeps the mute as saved
+    // From before a pattern's swing played at any strength: it was heard only with Time Correct's strength, scaled by it.
+    // The swing scaled the same way, so each pattern sounds as it did (to half a percent of swing). Not with a feel grid
+    // (sample-purist's RT Swing), which still plays it with the strength.
+    if (!swing_known && !feel_grid())
+        for (auto& track : patterns->at)
+            for (auto& pattern : track)
+                if (auto& f = pattern.feel; f.swing > 50) f.swing = uint8_t(50 + (unsigned(f.swing - 50) * f.strength + 50) / 100);
     for (unsigned t = 0; t < track_count; ++t) // freeze plan F3: takes only on audio tracks' patterns
         if (project->tracks[t].engine != EngineKind::Audio) for (auto& p : patterns->at[t]) p.audio = AudioRegion {};
     target = *project;
@@ -2338,6 +2509,22 @@ void write_bank_parts(Writer& w, const BankFile& bank) {
         for (unsigned k = 0; k < bank_pads; ++k) if (bank.pads[k].used() && bank.pads[k].loop_xfade) { w.u8(k); w.u8(bank.pads[k].loop_xfade); }
         w.end(at);
     }
+    unsigned pong = 0; // as PPNG
+    for (const auto& pad : bank.pads) pong += keeps_pong(pad);
+    if (pong) {
+        at = w.begin("BPNG");
+        w.u8(pong);
+        for (unsigned k = 0; k < bank_pads; ++k) if (keeps_pong(bank.pads[k])) w.u8(k);
+        w.end(at);
+    }
+    unsigned quantum = 0; // as PQNT
+    for (const auto& pad : bank.pads) quantum += keeps_quantum(pad);
+    if (quantum) {
+        at = w.begin("BQNT");
+        w.u8(quantum);
+        for (unsigned k = 0; k < bank_pads; ++k) if (keeps_quantum(bank.pads[k])) write_quantum(w, k, bank.pads[k]);
+        w.end(at);
+    }
     unsigned coloured = 0; // the pads' own colours, as PCOL: pad, 0xRRGGBB
     for (const auto& pad : bank.pads) coloured += pad.used() && pad.colour;
     if (coloured) {
@@ -2393,11 +2580,45 @@ void write_bank_parts(Writer& w, const BankFile& bank) {
         for (unsigned k = 0; k < bank_pads; ++k) if (bank.pads[k].used() && bank.pads[k].layer_cc != layer_cc_first) { w.u8(k); w.u8(bank.pads[k].layer_cc); }
         w.end(at);
     }
+    unsigned noted = 0; // as PNOT
+    for (unsigned k = 0; k < bank_pads; ++k) noted += keeps_note(bank.pads[k]);
+    if (noted) {
+        at = w.begin("BNOT");
+        w.u8(noted);
+        for (unsigned k = 0; k < bank_pads; ++k) if (keeps_note(bank.pads[k])) write_note(w, k, bank.pads[k]);
+        w.end(at);
+    }
     at = w.begin("BPFX");
     for (unsigned k = 0; k < bank_pads; ++k)
         if (bank.chains[k].count()) { w.u8(k); write_chain(w, bank.chains[k]); }
     w.u8(255);
     w.end(at);
+    // The buses and submixes its pads use (issue 109), each in a section of its own: its number, what a bus or a
+    // submix keeps, its chain, strip and the chain's keys. A build from before skips them.
+    const auto& fx = bank.effects;
+    auto keys = [&](const Chain& chain) { for (const auto& s : chain.slots) w.u8(s.key); };
+    for (unsigned b = 0; b < bus_count; ++b) {
+        const bool bare = fx.bare_buses >> b & 1;
+        if (!bare && !(fx.has_buses >> b & 1)) continue;
+        at = w.begin("BFXB");
+        w.u8(b); w.u8(bare); w.u8(fx.buses[b].level);
+        write_chain(w, fx.buses[b].fx); write_strip(w, fx.buses[b].strip); keys(fx.buses[b].fx);
+        w.end(at);
+    }
+    for (unsigned n = 0; n < sub_count; ++n) {
+        if (!(fx.has_subs >> n & 1)) continue;
+        const auto& sub = fx.subs[n];
+        at = w.begin("BFXS");
+        w.u8(n); w.text(sub.name); w.u8(sub.mix.level); w.i16(sub.mix.pan);
+        for (auto send : sub.mix.sends) w.u8(send);
+        write_chain(w, sub.fx); write_strip(w, sub.strip); keys(sub.fx);
+        w.end(at);
+    }
+    if (fx.lost) { // plug-ins those chains had, left out
+        at = w.begin("BFXL");
+        w.u8(fx.lost);
+        w.end(at);
+    }
 }
 
 // One of a bank's sections (BSMP to BPFX) into `bank`; a tag it does not know is skipped. False: damaged.
@@ -2423,6 +2644,13 @@ bool read_bank_part(const std::string& name, Reader& r, BankFile& bank) {
     } else if (name == "BXFD") {
         unsigned faded = r.u8();
         for (unsigned k = 0; k < faded && r.ok; ++k) { unsigned n = r.u8(), ms = r.u8(); bank.pads[n % bank_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade)); }
+    } else if (name == "BPNG") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k)
+            if (const unsigned n = r.u8(); r.ok && n < bank_pads) bank.pads[n].pong = true;
+    } else if (name == "BQNT") {
+        unsigned used = r.u8();
+        for (unsigned k = 0; k < used && r.ok; ++k) read_quantum(r, bank.pads.data(), bank_pads);
     } else if (name == "BCOL") {
         unsigned coloured = r.u8();
         for (unsigned k = 0; k < coloured && r.ok; ++k) {
@@ -2463,6 +2691,9 @@ bool read_bank_part(const std::string& name, Reader& r, BankFile& bank) {
             unsigned n = r.u8(), cc = r.u8();
             if (r.ok && n < bank_pads) bank.pads[n].layer_cc = uint8_t(std::clamp(cc, 1u, 127u));
         }
+    } else if (name == "BNOT") {
+        unsigned noted = r.u8();
+        for (unsigned k = 0; k < noted && r.ok; ++k) read_note(r, bank.pads.data(), bank_pads);
     } else if (name == "BPFX") {
         while (r.ok && !r.done()) {
             unsigned k = r.u8();
@@ -2472,6 +2703,30 @@ bool read_bank_part(const std::string& name, Reader& r, BankFile& bank) {
             for (unsigned n = pad_slots; n < max_slots; ++n) chain.slots[n] = EffectSlot {};
             chain.size = pad_slots;
         }
+    } else if (name == "BFXB") { // issue 109; without it the pads' sends go to whatever is on the project's buses
+        const unsigned b = r.u8();
+        const bool bare = r.u8() != 0;
+        Bus bus;
+        bus.level = uint8_t(std::min(100u, r.u8()));
+        read_chain(r, bus.fx);
+        bus.strip = read_strip(r);
+        for (auto& s : bus.fx.slots) { const unsigned key = r.u8(); s.key = uint8_t(key < fx_key_count ? key : 0); }
+        if (r.ok && b < bus_count) {
+            bank.effects.buses[b] = bus;
+            (bare ? bank.effects.bare_buses : bank.effects.has_buses) |= uint8_t(1u << b);
+        }
+    } else if (name == "BFXS") {
+        const unsigned n = r.u8();
+        Submix sub;
+        r.text(sub.name, sizeof(sub.name));
+        sub.mix.level = uint8_t(std::min(127u, r.u8())); sub.mix.pan = int8_t(std::clamp(r.i16(), -50, 50));
+        for (auto& send : sub.mix.sends) send = uint8_t(std::min(100u, r.u8()));
+        read_chain(r, sub.fx);
+        sub.strip = read_strip(r);
+        for (auto& s : sub.fx.slots) { const unsigned key = r.u8(); s.key = uint8_t(key < fx_key_count ? key : 0); }
+        if (r.ok && n < sub_count) { bank.effects.subs[n] = sub; bank.effects.has_subs |= uint8_t(1u << n); }
+    } else if (name == "BFXL") {
+        bank.effects.lost = uint8_t(r.u8());
     }
     return r.ok;
 }
@@ -2547,7 +2802,7 @@ BankFile bank_of(const Project& project, unsigned track, unsigned bank, const ch
             if (!project.samples[s].used()) pad = PadSound {};
             else {
                 if (mapped[s] < 0) { mapped[s] = int(files); out.samples[files++] = project.samples[s]; }
-                pad.sample = uint16_t(mapped[s]);
+                pad.renumber(uint16_t(mapped[s]));
             }
         }
         out.pads[k] = pad;
@@ -2564,6 +2819,9 @@ BankFile bank_of(const Project& project, unsigned track, unsigned bank, const ch
             if (mapped[s] < 0) { l = PadLayer {}; continue; }
             l.sample = uint16_t(mapped[s]);
         }
+    KitPads own;
+    for (unsigned k = 0; k < bank_pads; ++k) own[(bank % sampler_banks) * bank_pads + k] = out.pads[k].used();
+    out.effects = kit_effects(project, track, own);
     return out;
 }
 

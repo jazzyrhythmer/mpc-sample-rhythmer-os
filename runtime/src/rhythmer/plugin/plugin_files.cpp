@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/plugin/plugin_files.h"
+#include "rhythmer/plugin/plugin_folders.h"
+#include "rhythmer/plugin/plugin_kinds.h"
 #include "rhythmer/model/card_folders.h"
 #include "rhythmer/shell/app_profile.h"
 #include <juce_core/juce_core.h>
@@ -46,6 +48,20 @@ int64_t zip_size(const std::string& path) {
     for (int n = 0; n < zip.getNumEntries(); ++n)
         if (!mac_extra(zip.getEntry(n)->filename)) total += std::max<int64_t>(zip.getEntry(n)->uncompressedSize, 0);
     return total;
+}
+
+// The card's companion screens, beside the Rhythmer/Plugins that `folder` is or is in; empty for a folder elsewhere.
+fs::path screens_beside(const fs::path& folder) {
+    for (fs::path at = folder; at.has_relative_path(); at = at.parent_path())
+        if (at.filename() == "Plugins" && at.parent_path().filename() == "Rhythmer") return at.parent_path() / "Plugin Screens";
+    return {};
+}
+
+// A companion screen's package: a screen.json, and not a plug-in's own folder.
+bool screen_package(const fs::path& folder) {
+    std::error_code error;
+    return fs::is_regular_file(folder / "screen.json", error) && !fs::exists(folder / "plugin.json", error)
+        && !fs::exists(folder / "plugin-meta.xml", error);
 }
 
 // Contents/<build> folders of a VST3 bundle, as names a person knows.
@@ -247,6 +263,7 @@ const char* format_tag(PluginFormat format) {
     case PluginFormat::Vst2Arm32: return "ARMV7";
     case PluginFormat::Clap: return "CLAP";
     case PluginFormat::Lv2: return "LV2";
+    case PluginFormat::Device: return plugin_kinds().empty() ? "DEVICE" : plugin_kinds().front().tag;
     }
     return "";
 }
@@ -264,6 +281,13 @@ int arm_elf(const std::string& path) {
 
 PluginFile describe_plugin(const std::string& path) {
     PluginFile f;
+    f.path = path;
+    for (const auto& kind : plugin_kinds()) // a device's own first (Schwung's modules are folders)
+        if (kind.describe && kind.describe(path, f)) {
+            f.path = path; f.format = PluginFormat::Device; f.kind = kind.tag;
+            return f;
+        }
+    f = PluginFile {};
     f.path = path;
     std::error_code error;
     if (fs::is_directory(path, error)) {
@@ -353,18 +377,39 @@ std::vector<std::string> unzip_plugins(const std::string& folder) {
                 done = zip.uncompressEntry(n, target, juce::ZipFile::OverwriteFiles::yes, juce::ZipFile::FollowSymlinks::no).wasOk();
             }
         }
-        // Each folder out of it takes the place of one of the same name (an older copy of that plug-in).
-        std::vector<fs::path> out;
-        if (done)
-            for (const auto& item : fs::directory_iterator(temp, error))
+        // Each folder out of it takes the place of one of the same name (an older copy of that plug-in); a companion
+        // screen goes to the card's Plugin Screens, where the rack looks for it.
+        const std::lock_guard<std::mutex> moving(plugin_folders);
+        const fs::path screens = screens_beside(folder);
+        auto place = [&](const fs::path& from) {
+            std::vector<fs::path> out;
+            for (const auto& item : fs::directory_iterator(from, error))
                 if (item.path().filename().string().rfind("._", 0) != 0) out.push_back(item.path()); // a Mac's FAT sidecars go with their files
-        for (const auto& item : out) {
-            fs::path to = fs::path(folder) / item.filename();
-            fs::remove_all(to, error);
-            fs::rename(item, to, error);
-            if (error) { done = false; break; }
-            placed.push_back(item.filename().string());
+            for (const auto& item : out) {
+                fs::path into = folder;
+                if (!screens.empty() && screen_package(item)) fs::create_directories(into = screens, error);
+                fs::path to = into / item.filename();
+                fs::remove_all(to, error);
+                fs::rename(item, to, error);
+                if (error) { done = false; return; }
+                placed.push_back(item.filename().string());
+            }
+        };
+        // A zip laid out as the card is (Plugins and Plugin Screens, or Rhythmer with them in it): what each holds first,
+        // then the rest of the zip as any other.
+        if (done && !screens.empty()) {
+            const fs::path top = shared ? temp : temp / path.stem();
+            for (const fs::path& at : {top, top / "Rhythmer"}) {
+                for (const char* name : {"Plugins", "Plugin Screens"}) {
+                    if (!done || !fs::is_directory(at / name, error)) continue;
+                    place(at / name);
+                    if (done) fs::remove_all(at / name, error);
+                }
+            }
+            fs::remove(top / "Rhythmer", error); // these two only when nothing is left in them
+            if (top != temp) fs::remove(top, error);
         }
+        if (done) place(temp);
         fs::remove_all(temp, error);
         if (done) fs::remove(path, error);
     }

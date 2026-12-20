@@ -6,6 +6,7 @@
 #include "rhythmer/shell/mod_jobs.h"
 #include "rhythmer/engine/pad_fx_info.h"
 #include "rhythmer/shell/app_profile.h"
+#include "rhythmer/shell/note_fx_jobs.h"
 #include "rhythmer/shell/undo_scope.h"
 #include "rhythmer/shell/context.h"
 #include "rhythmer/shell/zoom_view.h"
@@ -22,6 +23,7 @@ bool same(const SoundState& a, const SoundState& b) { return a == b; }
 bool same(const MasterState& a, const MasterState& b) { return a == b; }
 bool same(const ChopState& a, const ChopState& b) { return a == b; }
 bool same(const TempoState& a, const TempoState& b) { return a == b; }
+bool same(const NoteFxChain& a, const NoteFxChain& b) { return same_note_fx(a, b); }
 bool same(const Pattern& a, const Pattern& b) { return a == b; } // its events are on the heap
 bool same(const TrackMotion& a, const TrackMotion& b) { return a == b; } // and its motion
 } // namespace
@@ -48,6 +50,7 @@ std::unique_ptr<Edit> Context::scope_edit(const UndoScope& s, const std::string&
         e->pattern = int16_t(s.index);
         e->pattern_before = std::make_unique<Pattern>(patterns.at[s.track % track_count][s.index % pattern_count]);
         break;
+    case S::NoteFx: e->note_fx_before = std::make_unique<NoteFxChain>(project.tracks[s.track % track_count].note_fx); break;
     case S::None: break;
     }
     return e;
@@ -69,6 +72,7 @@ bool Context::finish_scope(Edit& e) {
     if (e.pattern >= 0) part(e.pattern_before, e.pattern_after, patterns.at[e.track % track_count][unsigned(e.pattern) % pattern_count]);
     if (e.chain >= 0) part(e.chain_before, e.chain_after, project.chain(unsigned(e.chain)));
     if (e.motion_before) part(e.motion_before, e.motion_after, track_motion(e.motion_before->track));
+    part(e.note_fx_before, e.note_fx_after, project.tracks[e.track % track_count].note_fx);
     part(e.mix_before, e.mix_after, mix_of(project));
     part(e.master_before, e.master_after, master_of(project));
     part(e.sound_before, e.sound_after, sound_of(project.tracks[e.track]));
@@ -86,7 +90,7 @@ void Context::touch_gesture(const Binding& b) {
 
 void Context::touch_scope(const UndoScope& scope, uint32_t key) {
     end_take(); // a Chop take ends with any other edit, one step
-    if (ui.recording) { close_gesture(); return; } // a take keeps its own moves
+    if (take_keeps(scope)) { close_gesture(); return; } // a take keeps its own moves
     if (held(scope)) { close_gesture(); return; }  // the held pad's step takes it in
     if (gesture.edit && gesture.key == key && gesture.scope == scope && now - gesture.last < gesture_quiet_ms) { gesture.last = now; return; }
     close_gesture();
@@ -95,9 +99,9 @@ void Context::touch_scope(const UndoScope& scope, uint32_t key) {
 }
 
 void Context::open_hold(unsigned pad) {
-    if (hold.edit || ui.recording || ui.name.open() || ui.exit_open || ui.ask != UiState::Ask::None) return;
+    if (hold.edit || ui.name.open() || ui.exit_open || ui.ask != UiState::Ask::None) return;
     auto scope = press_scope(project, ui, SurfaceButton::Count, true);
-    if (scope.kind != UndoScope::Kind::Pattern) return;
+    if (scope.kind != UndoScope::Kind::Pattern || take_keeps(scope)) return;
     close_gesture();
     hold.edit = scope_edit(scope, scope_name(project, ui, scope));
     hold.scope = scope; hold.pad = pad; hold.pushes = edits.pushes;
@@ -107,7 +111,7 @@ void Context::close_hold(unsigned pad) {
     if (!hold.edit || hold.pad != pad) return;
     auto edit = std::move(hold.edit);
     // Something kept its own edit meanwhile (Erase + pad, a Shift + pad job) or a take began: that one stands.
-    if (edits.pushes != hold.pushes || ui.recording) return;
+    if (edits.pushes != hold.pushes || take_keeps(hold.scope)) return;
     if (finish_scope(*edit)) { edits.push(std::move(*edit)); dirty = true; }
 }
 
@@ -211,7 +215,32 @@ void Context::restore_chain(unsigned n, const Chain& value) {
     sync_chain(n);
 }
 
+void Context::restore_effects(const MixEffects& m) {
+    auto same_chain = [](const Chain& a, const Chain& b) {
+        if (a.size != b.size) return false;
+        for (unsigned k = 0; k < max_slots; ++k) {
+            const auto &x = a.slots[k], &y = b.slots[k];
+            if (x.kind != y.kind || x.bypass != y.bypass || x.params != y.params || x.key != y.key) return false;
+        }
+        return true;
+    };
+    MixState mix = mix_of(project); // the rest of the mix stays as it is
+    for (unsigned b = 0; b < bus_count; ++b) {
+        if (!same_chain(project.buses[b].fx, m.buses[b].fx)) restore_chain(bus_chain(b), m.buses[b].fx);
+        mix.returns[b] = m.buses[b].level;
+        mix.strips[bus_chain(b)] = m.buses[b].strip;
+    }
+    for (unsigned s = 0; s < sub_count; ++s) {
+        if (!same_chain(project.subs[s].fx, m.subs[s].fx)) restore_chain(sub_chain(s), m.subs[s].fx);
+        std::memcpy(project.subs[s].name, m.subs[s].name, sizeof(project.subs[s].name));
+        mix.sub_level[s] = m.subs[s].mix.level; mix.sub_pan[s] = m.subs[s].mix.pan; mix.sub_sends[s] = m.subs[s].mix.sends;
+        mix.strips[strip_sub(s)] = m.subs[s].strip;
+    }
+    restore_mix(mix);
+}
+
 void Context::restore_chop(const ChopState& c) {
+    chop_dropped = no_sample; // an undo or redo of Chop's slices: kept as they come back
     ui.slices = c.slices; ui.chop_hand = c.hand; ui.chop_mode = ChopMode(c.mode); ui.chop_slice = c.slice; ui.chop_amount = c.amount;
     ui.chop_sample = c.sample; ui.chop_from = c.from; ui.chop_to = c.to;
     ui.chop_take_at = 0; ui.chop_more = false;
@@ -221,15 +250,15 @@ void Context::restore_chop(const ChopState& c) {
 PageEdit::PageEdit(Context& context, SurfaceButton button, bool pad) : c(context) {
     c.close_gesture(); // a pot's turns end with any press
     if (!(pad && c.ui.page == PageId::Chop)) c.end_take(); // and a Chop take with any but its pads
-    if (c.ui.recording || c.ui.name.open() || c.ui.exit_open || c.ui.ask != UiState::Ask::None) return;
-    auto scope = press_scope(c.project, c.ui, button, pad);
-    if (c.held(scope)) return; // part of the held pad's step
+    if (c.ui.name.open() || c.ui.exit_open || c.ui.ask != UiState::Ask::None) return;
+    scope = press_scope(c.project, c.ui, button, pad);
+    if (c.take_keeps(scope) || c.held(scope)) return; // part of the held pad's step
     edit = c.scope_edit(scope, scope_name(c.project, c.ui, scope));
     pushes = c.edits.pushes;
 }
 
 void PageEdit::finish() {
-    if (!edit || c.edits.pushes != pushes || c.ui.recording) return; // the press kept its own edit (or began a take)
+    if (!edit || c.edits.pushes != pushes || c.take_keeps(scope)) return; // the press kept its own edit (or began a take)
     if (c.finish_scope(*edit)) { c.edits.push(std::move(*edit)); c.dirty = true; }
 }
 

@@ -12,7 +12,8 @@ extern "C" const unsigned char rhythmer_rubik_start[], rhythmer_rubik_end[], rhy
     rhythmer_atkinson_start[], rhythmer_atkinson_end[], rhythmer_spacegrotesk_start[], rhythmer_spacegrotesk_end[],
     rhythmer_plex_start[], rhythmer_plex_end[], rhythmer_manrope_start[], rhythmer_manrope_end[],
     rhythmer_pixel_start[], rhythmer_pixel_end[],
-    rhythmer_vt323_start[], rhythmer_vt323_end[], rhythmer_pixelnarrow_start[], rhythmer_pixelnarrow_end[];
+    rhythmer_vt323_start[], rhythmer_vt323_end[], rhythmer_pixelnarrow_start[], rhythmer_pixelnarrow_end[],
+    rhythmer_nationalpark_start[], rhythmer_nationalpark_end[]; // the built-in MIDI FX's screens (note_fx_screens/), not offered
 
 namespace rhythmer::ui {
 struct FaceData { const unsigned char* start; const unsigned char* end; };

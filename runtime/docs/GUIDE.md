@@ -1,10 +1,10 @@
 # Rhythmer OS user guide
 
-Rhythmer OS 0.2.0 for MPC Sample. Developed by jazzy rhythmer, based on Melodee by Kerem Kiliç (Ellic Studio).
+Rhythmer OS 0.4.0-dev for MPC Sample. Developed by jazzy rhythmer, based on Melodee by Kerem Kiliç (Ellic Studio).
 
-Start with the [0.2.0 practical manual](guide/MANUAL_020_EN.md), [Your first groove with RHYTHMER OS.](guide/FIRST_GROOVE_020_EN.md), [essential controls](guide/QUICK_REFERENCE_020_EN.md) and [system map](guide/SYSTEM_MAP_020_EN.md).
+Start with the [0.4.0-dev practical manual](guide/MANUAL_020_EN.md), [Your first groove with RHYTHMER OS.](guide/FIRST_GROOVE_020_EN.md), [essential controls](guide/QUICK_REFERENCE_020_EN.md) and [system map](guide/SYSTEM_MAP_020_EN.md).
 
-The chapters below provide the foundation reference. For RHYTHMER-specific engine controls, track setup, GEN, Acid and Break, use the 0.2.0 manual and First Groove above.
+The chapters below provide the foundation reference. For RHYTHMER-specific engine controls, track setup, GEN, Acid and Break, use the 0.4.0-dev manual and First Groove above.
 
 ## Contents
 
@@ -46,10 +46,13 @@ The chapters below provide the foundation reference. For RHYTHMER-specific engin
    - [Loop, reverse and Note On](guide/kits-and-sampling.md#loop-reverse-and-note-on)
 6. [Plug-ins](guide/plug-ins.md)
    - [What runs](guide/plug-ins.md#what-runs)
+   - [Get more plug-ins](guide/plug-ins.md#get-more-plug-ins)
    - [Plug-in instruments](guide/plug-ins.md#plug-in-instruments)
    - [Drum machine plug-ins](guide/plug-ins.md#drum-machine-plug-ins)
    - [Plug-in effects](guide/plug-ins.md#plug-in-effects)
+   - [MIDI FX plug-ins](guide/plug-ins.md#midi-fx-plug-ins)
    - [A plug-in's own screen](guide/plug-ins.md#a-plug-ins-own-screen)
+   - [Schwung modules](guide/plug-ins.md#schwung-modules)
    - [Neural Amp Modeler](guide/plug-ins.md#neural-amp-modeler)
    - [Plugin Data](guide/plug-ins.md#plugin-data)
    - [Latency and sample rate](guide/plug-ins.md#latency-and-sample-rate)
@@ -59,25 +62,26 @@ The chapters below provide the foundation reference. For RHYTHMER-specific engin
    - [Keys](guide/instrument-and-midi-tracks.md#keys)
    - [Chord progressions](guide/instrument-and-midi-tracks.md#chord-progressions)
    - [MIDI tracks](guide/instrument-and-midi-tracks.md#midi-tracks)
+   - [Record an instrument or a voice as notes](guide/instrument-and-midi-tracks.md#record-an-instrument-or-a-voice-as-notes)
 8. [Audio tracks](guide/audio-tracks.md)
    - [Make an audio track](guide/audio-tracks.md#make-an-audio-track)
    - [Input](guide/audio-tracks.md#input)
    - [Record](guide/audio-tracks.md#record)
    - [Edit the take](guide/audio-tracks.md#edit-the-take)
-   - [Patterns and the Song](guide/audio-tracks.md#patterns-and-the-song)
+   - [Clips and the Song](guide/audio-tracks.md#clips-and-the-song)
    - [Warp](guide/audio-tracks.md#warp)
    - [Files](guide/audio-tracks.md#files)
 9. [Sequencing](guide/sequencing.md)
-   - [Sequences](guide/sequencing.md#sequences)
-   - [Patterns](guide/sequencing.md#patterns)
+   - [Scenes](guide/sequencing.md#scenes)
+   - [Clips](guide/sequencing.md#clips)
    - [Hold SEQ](guide/sequencing.md#hold-seq)
    - [Record](guide/sequencing.md#record)
-   - [The pattern editors](guide/sequencing.md#the-pattern-editors)
+   - [The clip editors](guide/sequencing.md#the-clip-editors)
    - [Lanes of their own length](guide/sequencing.md#lanes-of-their-own-length)
-   - [Patterns of odd lengths](guide/sequencing.md#patterns-of-odd-lengths)
+   - [Clips of odd lengths](guide/sequencing.md#clips-of-odd-lengths)
    - [Time Correct](guide/sequencing.md#time-correct)
    - [Half and double](guide/sequencing.md#half-and-double)
-   - [Sequences and follow actions](guide/sequencing.md#sequences-and-follow-actions)
+   - [Scenes and follow actions](guide/sequencing.md#scenes-and-follow-actions)
    - [Tempo](guide/sequencing.md#tempo)
 10. [Song](guide/song.md)
    - [Record into the song](guide/song.md#record-into-the-song)
@@ -95,6 +99,7 @@ The chapters below provide the foundation reference. For RHYTHMER-specific engin
    - [Pad sends](guide/mixer-and-effects.md#pad-sends)
    - [Effect chains](guide/mixer-and-effects.md#effect-chains)
    - [Knob FX](guide/mixer-and-effects.md#knob-fx)
+   - [Play a guitar through effects](guide/mixer-and-effects.md#play-a-guitar-through-effects)
    - [Pad FX](guide/mixer-and-effects.md#pad-fx)
    - [Compressor](guide/mixer-and-effects.md#compressor)
    - [Fader](guide/mixer-and-effects.md#fader)

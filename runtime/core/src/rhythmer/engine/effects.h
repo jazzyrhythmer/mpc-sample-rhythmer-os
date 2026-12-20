@@ -46,6 +46,7 @@ struct EffectClock {
     // top (Song: from bar 1 of the song; held where it stopped), the tempo and the time signature.
     bool playing = false;
     double song = 0;
+    double loop_from = 0, loop_to = 0; // the song's loop, counted as `song`, while it will come round; equal: none
     double bpm = 120;
     unsigned sig_beats = 4, sig_unit = 4; // 4/4
     uint64_t block = 0;     // which block: a plug-in heard in parts of a block counts on from its start

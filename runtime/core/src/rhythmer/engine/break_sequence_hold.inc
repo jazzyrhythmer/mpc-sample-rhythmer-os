@@ -11,6 +11,9 @@ void forget_sequence_roll(unsigned key){
 }
 void jungle_sequence_note(unsigned command){
     if(command>=32)return;
+    // Only an isolated gate starts immediately. Switching a held command,
+    // including a redundant down after fallback, follows the live tick grid.
+    const bool roll_held = (six_seq_gates & 0xffff0000u) != 0;
     six_seq_gates|=uint32_t(1)<<command;
     if(command<16){
         six_seq_hit=int16_t(command);
@@ -19,7 +22,7 @@ void jungle_sequence_note(unsigned command){
     }else{
         unsigned key=command-16;forget_sequence_roll(key);
         sequence_roll_order[sequence_roll_count++]=uint8_t(key);
-        six_seq_roll=uint8_t(key+1);six_seq_new=1;
+        six_seq_roll=uint8_t(key+1);six_seq_new=!roll_held;
     }
     six_seq_release=0;
 }
@@ -31,7 +34,7 @@ void jungle_sequence_off(unsigned command){
             unsigned key=command-16;forget_sequence_roll(key);
             if(six_seq_roll==key+1){
                 six_seq_roll=sequence_roll_count?uint8_t(sequence_roll_order[sequence_roll_count-1]+1):0;
-                six_seq_new=six_seq_roll?1:0;
+                six_seq_new=0;
             }
         }
     }

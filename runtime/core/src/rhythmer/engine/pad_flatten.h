@@ -46,13 +46,14 @@ inline bool flatten_bakes(PadParam p, const PadSound& was) {
 
 // `project` and `bank` (copies) made into what a flatten of kit pad `pad` of track `track` plays: print_project() of
 // the pattern the track plays, with no notes in it (the host is not started: the one hit is sent), the kit's own
-// chain, strip, tune, level, filter and modulation left out, no arp, Note Repeat, 16 Levels, chords or transpose,
-// and the pad alone in the kit: at 0 dB, centred, no sends, offset, Pad Link or mute group, onto the kit. `keep_mix`
-// (the stock app's Resample Pad): the pad's own volume and pan stay, as the stock app renders them.
+// chain, MIDI FX, strip, tune, level, filter and modulation left out, no arp, Note Repeat, 16 Levels, chords or
+// transpose, and the pad alone in the kit: at 0 dB, centred, no sends, offset, Pad Link or mute group, onto the kit.
+// `keep_mix` (the stock app's Resample Pad): the pad's own volume and pan stay, as the stock app renders them.
 inline void flatten_project(Project& project, PatternBank& bank, unsigned track, unsigned pad, bool keep_mix = false) {
     const unsigned t = track % track_count, k = pad % sampler_pads, p = project.tracks[t].pattern % pattern_count;
     const auto plugins = project.plugins; // the pad's chain's plug-ins (print_project() keeps the kit chain's)
     Track& before = project.tracks[t];
+    before.note_fx = {};
     for (unsigned n = 0; n < sampler_pads; ++n)
         if (n != k) { before.pads[n] = PadSound {}; before.pad_fx.at[n] = Chain {}; before.pad_fx.at[n].size = pad_slots; }
     print_project(project, bank, t, p);

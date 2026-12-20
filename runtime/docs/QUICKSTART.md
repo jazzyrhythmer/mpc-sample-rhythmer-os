@@ -1,306 +1,166 @@
 # Your first groove with RHYTHMER OS.
 
-**Written for RHYTHMER OS 0.2.0.** This exercise builds a four-bar drum, bass and chord pattern, then saves it. Acid and Break are optional additions at the end. No downloaded break recording is required for the main exercise.
-
-Use these written instructions for the current controls. The earlier First Groove video was made with an older interface; its labels and screen order are not the reference for 0.2.0.
+RHYTHMER OS **0.4.0-dev** for MPC Sample · 140 BPM · C minor · 4/4. Rebuild the original loop, save it and try a separate performance version. Use the chapter times in the video to repeat a passage. The animation is a practice score with the original stems. It is not a recording of the device display.
 
 ## Before you start
 
-- Install the **full SD ZIP**, including `Rhythmer/Plugins`, not only UPDATE.
-- Connect headphones or speakers and start at a low output level.
-- Disconnect external MIDI clock for this exercise so you can set tempo locally.
-- **Push** = press the large encoder. **Turn** = rotate it. B1–B3 are the buttons above the screen; K1–K3 are the knobs below it.
-- Back/cancel is **SHIFT + encoder push**. SHIFT + encoder turn is fine adjustment, not Back.
-
-- An Akai MPC Sample with firmware **1.3.0.12**, **1.4.0.7** or
-  **1.4.0.8**. On any other firmware Rhythmer does not start and the stock app keeps running.
-- On firmware 1.4: **Developer Mode** on, in the stock app's Settings on
-  the **DEV ENHANCEMENTS (BETA)** page.
-- A microSD card.
-- The release zip, `Rhythmer-MPC-Sample-<version>.zip`.
-
-The zip holds the `autorun` folder and an `autorun.sh` file. The
-`README.txt` and the licences are in `autorun/rhythmer/`.
-
-1. Press **SHIFT + Pad 16** to open Project.
-2. Press **B3 NEW**. On its confirmation, press **B2 EMPTY**.
-3. Select track 1: hold **PAD BANK**, tap **pad 1**, then release PAD BANK.
-4. Press **SAMPLE**. You should have an empty sample-kit track.
-
-1. Back up the card. If it has an `autorun` folder at its top level, move
-   that folder somewhere safe. Rhythmer's `autorun` folder replaces it.
-2. Unzip the release and copy the `autorun` folder and `autorun.sh` to
-   the top level of the card. The card now has `autorun.sh`,
-   `autorun/autorun.sh` and `autorun/rhythmer/`. Do not edit or rename
-   anything inside them: the MPC does not start an autorun whose files
-   have changed.
-3. Optional: to use plug-ins, make a folder named `Plugins` inside the
-   `Rhythmer` folder on the card (`Rhythmer/Plugins`) and copy your plug-ins
-   into it. A plug-in's release zip can go in as it is: Rhythmer unzips it
-   the next time the plug-in picker opens. See
-   [Plug-ins](guide/plug-ins.md) for what runs.
-4. Put the card in the MPC and switch it on. The stock app starts first.
-   On firmware 1.4 it asks whether to run the card's autorun script: press
-   Yes. A few seconds later Rhythmer starts, with a new project open on
-   track 1.
-
-Rhythmer changes nothing on the MPC itself. To stop it from starting, delete
-the `autorun` folder and `autorun.sh` from the card.
-
-1. Press **PAD FX + KNOB FX together** to open TRACKS.
-2. Press **B1 TRACK SETUP**, select **TRACK TYPE**, then **PLUG-IN**.
-3. Choose **Rhythmer Kit** from the top of the plug-in list and push to load it.
-4. Press **SAMPLE**, then B1 until **PRESETS** is selected.
-5. Push to open the preset list, choose **DRUM-X**, then push / **B3 LOAD**.
-6. Return to SAMPLE and use bank A. If necessary, tap PAD BANK until bank A is selected.
-7. Play **pad 1 = kick**, **pad 2 = snare**, **pad 4 = closed hat**.
-
-**Check:** each of those pads plays a different drum. If the list is empty, check the full installation and `Rhythmer/Plugins` before continuing. If every pad changes the pitch of one sound, check that the loaded engine is Rhythmer Kit rather than an individual drum sound.
-
-## 3. Set tempo and the drum pattern length
-
-1. Hold **TAP TEMPO** and turn the encoder to **140 BPM**, then release it.
-2. Press **SEQ**. If an editor opens, press B1 for SEQUENCES; press B1 again for **PATTERNS**.
-3. Select **bank A, pad 1** for pattern 1.
-4. On the pattern settings row, set **K1 LENGTH = 4 bars**, **K2 Q = 1/16**, **K3 SWING = 50%**.
-5. Press **SAMPLE** before playing notes.
-
-**Check:** the header still identifies track 1. The pads now play drums. On PATTERNS they select patterns instead. Pattern length belongs to this track; you will set it separately for tracks 2 and 3.
-
-## 4. Record drums
-
-1. Enable a count-in if useful: **SHIFT + Pad 4** toggles it.
-2. Press **SEQ RECORD**, then **PLAY**. Wait for the count-in if enabled.
-3. Count **1, 2, 3, 4** in each bar. Tap kick **pad 1** on beats **1 and 3** for four bars.
-4. Let the pattern loop. Add snare **pad 2** on beats **2 and 4**.
-5. Let it loop again. Add closed hat **pad 4** on the counts **1-and-2-and-3-and-4-and**.
-6. Press **SEQ RECORD** again to leave recording while playback continues. Press STOP when you want to stop.
-
-| Control | Action |
-| --- | --- |
-| **B1**, **B2**, **B3** | Select the page or action named above each key. |
-| **K1**, **K2**, **K3** | Set the value on the card above each knob. |
-| Encoder (turn) | Move through a list, or fine-tune the outlined card. |
-| Encoder (push) | Open the item under the cursor, or move to the next card. |
-| Encoder (hold) | Open the **Menu**: the page's jobs (**HERE**) and the 16 places (**GO**). |
-| **SHIFT** + encoder push | Go back one page. |
-| **SHIFT** + **−** / **+** | Undo / redo. |
-
-Rhythmer starts on **Full**, which shows every page. **Basic** shows the
-stock app's pages plus tracks, plug-ins, the mixer and Song. To switch, press
-**SHIFT** + **Pad 8** (Settings) and turn **K1** (**FEATURES**). See
-[Basic and Full](guide/settings.md#basic-and-full).
-
-Rhythmer has four short lessons. Hold the encoder, press **B3** (**GO**),
-then pad 16 (**LEARN**). See [Lessons](guide/basics.md#lessons).
-
-## 3. Select a track
-
-Rhythmer has 16 tracks, one for each pad. Pad 1 (bottom left) is track 1.
-
-To select a track, hold **PAD BANK** and press a pad. This works on any
-page.
-
-A new project has no tracks. It opens on track 1 with the track types, so
-you choose what it is first ([step 4](#4-load-samples-into-a-kit) makes it a
-kit). The other tracks stay empty until you choose what they are (see
-[step 7](#7-add-a-plug-in-instrument)).
-
-To mix the tracks, press **PAD FX** and **KNOB FX** together to open the
-mixer. Every track is a strip; the selected one is lit. Hold **+** to see
-its card (its sends, EQ or compressor), hold **−** to go back to the
-strips. Press a pad or turn the encoder to pick a track. The
-fader sets its level, **K1**–**K3** its sends A–C. Press **B2** for its EQ
-and **B3** for its compressor (see
-[The mixer](guide/mixer-and-effects.md#the-mixer)).
-
-![The mixer](images/screens/mixer.png)
-
-## 4. Load samples into a kit
-
-Rhythmer reads WAV (16, 24 or 32-bit), MP3, FLAC, Ogg Vorbis and AIFF files (any sample rate;
-a WAV up to 6 hours) from `Rhythmer/Samples` on the card, or anywhere else on it. It can
-also read the MPC's internal factory samples.
-
-1. Select track 1 (hold **PAD BANK**, press pad 1). In a new project it
-   shows the track types.
-2. Turn the encoder to **Drum** and push it, then push it on **Card**.
-   Track 1 is now a kit, and the sample browser opens. On a track that is already a
-   kit, press **SAMPLE SELECT** to open the browser.
-3. Turn the encoder to move through the list. Push the encoder to open a
-   folder. Press **B1** to go back out of a folder.
-4. Press **B2** to switch between the card (**CARD**) and the MPC's
-   factory samples (**INTERNAL**).
-5. Press **B3** to turn on **PREVIEW**. Each file plays when you move to it.
-   **PREVIEW** stays on until you turn it off.
-6. Hit the pad you want to load onto, then push the encoder on a file. The
-   file loads onto the last pad you hit.
-
-To load a file onto the next empty pad, hold **SHIFT** and press any pad.
-
-![The sample browser](images/screens/samples.png)
-
-The browser also loads SFZ, MPC programs and expansions, EXS24, SoundFont
-and DecentSampler instruments onto a pad. See
-[Sampled instruments](guide/kits-and-sampling.md#sampled-instruments).
-Push on an MPC kit to open **LOAD KIT**: it loads the whole kit, or only the
-banks you pick. See [Loading samples](guide/kits-and-sampling.md#loading-samples).
-
-## 5. Edit a pad
-
-Press **SAMPLE** to open **Stage**. Stage holds the quick pages of the
-selected track. On a kit, these are the stock Sample mode pages for the last
-pad you hit.
-
-![Stage on a kit: TRIM](images/screens/trim.png)
-
-- **B1** cycles **TRIM**, **LAYERS**, **TUNE** and **AMP ENV** (on a sampled
-  instrument: **ZONES**, **TUNE** and **AMP ENV**).
-- **B2** cycles **PLAY**, **COLOUR**, **FOLLOW** and **CLOUD**.
-- **B3** cycles **MIX**, **SENDS**, **FILTER**, **FILT ENV** and **KIT FILT**.
-
-Press the lit key again to go to its next page. The dots under a key show
-which page of its cycle is open.
-
-## 5. Load and record a bass on track 2
-
-1. Hold **PAD BANK**, tap **pad 2**, release PAD BANK. Check **track 2** in the header.
-2. The empty-track type cards appear. Choose **Plugin**, then **FMini-1**. If another screen remains open, press SAMPLE first.
-3. On PRESETS, push for the list. Select **MOOG BASS**, then push / LOAD.
-4. Hold **SAMPLE** for Keys. Set **K1 ROOT = C**, **K2 SCALE = Minor**, **K3 LAYOUT = Scale**, then release SAMPLE.
-5. Press SEQ → B1 until PATTERNS, choose pattern 1, and set **4 bars / 1/16 / 50%** as on track 1.
-6. Press SAMPLE. Try pads **1, 3 and 5**. Use −/+ to move the playable octave if needed.
-7. Press SEQ RECORD → PLAY and record a short phrase with those pads. Leave space between notes. Press SEQ RECORD again to stop recording.
+Use the full SD installation with Rhythmer/Plugins. Start with the volume low and external sync disconnected. B1–B3 are above the screen, K1–K3 below it. Push means press the encoder. To leave a GEN page, use B1 BACK or hold SHIFT and push the encoder.
 
-**Check:** drums still play from track 1; pads now play bass on track 2. A pad changes the bass note, not its preset. Selecting a track alone does not make PATTERNS pads become musical notes: SAMPLE does.
+| Track | Sound | Level | Start in video |
+| --- | --- | --- | --- |
+| 2 | Rhythmer Kit · DRUM-X / 909 CLUB | 80 | 00:20 |
+| 3 | FMini-1 · SUB BASS | 78 | 00:34 |
+| 4 | FM-106 · A68 Synth Pad | 82 | 00:48 |
+| 5 | Acid Engine · SQUELCH | 62 | 01:02 |
+| 6 | Break Engine · your two-bar loop | 68 | 01:08 |
 
-## 6. Add chords on track 3
+## 1. Start empty and set the clock
 
-1. Press **SEQ** to open **Sequences**. If Patterns, Roll or Motion opens
-   instead, press **B1** (**SEQUENCES**). The bank's 16 sequences are laid out as
-   the pads: pad 1 bottom left. A sequence keeps one pattern for each
-   track.
-2. Hold **SEQ** and use **K1** to set the pattern length in bars and **K2**
-   the grid (Q) of the selected track's pattern. **K3** sets the swing of
-   the project.
-3. To change to another sequence, press its pad. Pad 1 is sequence 1. Every
-   track goes to the pattern that sequence keeps. A new sequence keeps
-   nothing: the tracks play on until you launch a pattern. On other pages,
-   hold **SEQ** and press **SHIFT** + a pad.
+1. Save any work you want to keep. Press **SHIFT + pad 16**, release SHIFT, press **B3 NEW** and choose **B3 EMPTY**. Respond to any unsaved changes prompt. Leave track 1 alone.
+2. Hold **TAP TEMPO**, turn the encoder to **140 BPM** and release.
+3. For each part hold **PAD BANK**, tap the track number and release. Press SAMPLE. On an empty track push to choose **Plugin**. If a sample kit is already loaded, use **PAD FX + KNOB FX → hold encoder → HERE → TRACK SETUP → TRACK TYPE → PLUG-IN** on the intended track.
+4. Choose the instrument and push. For a preset, press **SAMPLE**, use B1 to reach **PRESETS**, push, turn to the name and push to load.
+5. On each track press **SEQ** and use B1 until **CLIPS** appears. Pick the same unused clip number on all five tracks. Set **K1 LENGTH 4 bars**, **K2 Q 1/16** and **K3 SWING 50%**. Set these after loading the instrument. For Break, work on the clip created when you load the loop.
 
-**Check:** the displayed preset name is A11 Brass. This is the original brass preset, not a newly authored replacement or a patch described as a pad sound.
+![Select an instrument track](images/rhythmer/030-stageemptytypes.png)
 
-   To put one track on another pattern, press **B1** again for
-   **Patterns**. Its pads are the selected track's patterns. On any page,
-   hold **SEQ** and press a pad for the same. The sequence you are on keeps
-   the pattern you launch.
+![Hold TAP TEMPO and turn](images/rhythmer/030-tempo.png)
 
-1. Press PAD FX + KNOB FX together for **TRACKS**.
-2. Select track 1, 2 or 3 using the encoder or PAD BANK + its pad.
-3. Use **K1 LEVEL** to balance it, **K2 PAN** for left/right position and **K3 SEND A** only if you intend to use bus A.
-4. To adjust the whole drum kit's filter: select track 1 → SAMPLE → B1 PRESETS → **KIT CUTOFF / KIT RESONANCE**.
-5. To adjust only one drum's volume: track 1 → SAMPLE → B1 EDIT → hit that pad → first row **K1 Pxx Volume**. Check the P number before turning it.
+## 2. Enter the score
 
-**Check:** KIT CUTOFF affects all kit pads; Pxx Volume affects only the selected pad. ECHO/SPACE on PERFORM are separate track effects, not the main engine filter or sends A/B.
+Use **SAMPLE → SEQ RECORD → PLAY**. Play the part, press SEQ RECORD again to leave recording, then STOP. For exact timing, open SEQ → ROLL and check bar, beat and step. Each bar below counts 1–16. A slash separates step from MIDI note number or pad. A plus joins simultaneous notes. Gate lengths are in sixteenths. The downloadable MIDI carries velocities and gate lengths for reference in a DAW.
 
-## 8. Save and reopen
+## 3. T2 · Rhythmer Kit
 
-1. Press STOP and finish recording or printing.
-2. Press **SHIFT + Pad 16**, release SHIFT, then press **B1 SAVE**. For this first save, choose a folder with the encoder: push enters it, SHIFT + encoder push goes up.
-3. Press **B3 USE FOLDER**, enter **FIRST GROOVE 020**, then press **B3 SAVE**.
-4. Wait for **SAVED**. Keep the original samples and plug-in folders on the card. Future B1 SAVE presses update this file; Project → **SHIFT + B1 SAVE AS** chooses another folder/name for a separate project.
-5. To reopen: Project → **B2 OPEN** → choose the project → push → LOAD. With unsaved changes, choose SAVE, DISCARD or CANCEL.
+Choose DRUM-X / 909 CLUB and bank A. Record pad 1 first. Add pad 2, then pad 4. If pads change clips, press SAMPLE.
 
-Automatic recovery is separate: it updates one entry for this project under Rhythmer/Autosave, without overwriting your manual save. From the Project home tiles (SAVE / OPEN / NEW), **SHIFT + B3 RECOVERY** opens the recovery list. Use SAVE after loading a recovered copy to keep it deliberately.
+![Kit selection](images/rhythmer/030-kit-presets.png)
 
-- **SHIFT** + **Pad 4**: turn the one-bar count-in on or off.
-- **SHIFT** + **Pad 10**: turn **Rec Quantize** on or off. It is on at
-  first: recorded notes land on the pattern's Q.
-- **SHIFT** + **TAP TEMPO**: set the metronome to Off, On or Rec.
+| Bar | Step / pad | Gate in order |
+| --- | --- | --- |
+| 1 | 1/4 · 1/1 · 3/4 · 5/4 · 5/2 · 7/4 · 7/1 · 9/4 · 11/4 · 11/1 · 13/4 · 13/2 · 15/4 | 0.35, 0.45, 0.35, 0.35, 0.5, 0.35, 0.45, 0.35, 0.35, 0.45, 0.35, 0.5, 0.35 |
+| 2 | 1/4 · 1/1 · 3/4 · 5/4 · 5/2 · 7/4 · 8/1 · 9/4 · 11/4 · 11/1 · 12/2 · 13/4 · 13/2 · 15/4 | 0.35, 0.45, 0.35, 0.35, 0.5, 0.35, 0.45, 0.35, 0.35, 0.45, 0.35, 0.35, 0.5, 0.35 |
+| 3 | 1/4 · 1/1 · 3/4 · 5/4 · 5/2 · 7/4 · 7/1 · 9/4 · 11/4 · 12/1 · 13/4 · 13/2 · 15/4 | 0.35, 0.45, 0.35, 0.35, 0.5, 0.35, 0.45, 0.35, 0.35, 0.45, 0.35, 0.5, 0.35 |
+| 4 | 1/4 · 1/1 · 3/4 · 5/4 · 5/2 · 7/4 · 7/1 · 9/4 · 11/4 · 11/1 · 12/2 · 13/4 · 13/2 · 15/4 | 0.35, 0.45, 0.35, 0.35, 0.5, 0.35, 0.45, 0.35, 0.35, 0.45, 0.35, 0.35, 0.5, 0.35 |
 
-## Optional: generate an Acid line on track 4
+## 4. T3 · FMini-1
 
-1. Select track 4 → Plugin → **Acid Engine** → preset **SQUELCH**.
-2. Select pattern 1 and set the desired pattern length.
-3. Open **SEQ → B1 PATTERNS → SHIFT + B3 GEN**.
-4. Select **ACID GEN**, not GENERATE SONG.
-5. Start with **DENSITY 70 / ACCENT 40 / SLIDE 25**. On settings page 2 keep **AUTO MUTATE off** for now.
-6. Choose GENERATE ACID and push / APPLY. Press PLAY to compare it with the other tracks.
-7. Back returns to GEN; another Back returns to PATTERNS. SHIFT + − undoes a generation operation.
+Load SUB BASS. Hold SAMPLE and set ROOT C, SCALE Minor and LAYOUT Scale. Use the octave controls for low notes. Keep notes short.
 
-**Do not apply GENERATE SONG to tracks 1–4 here.** SOUND + MIDI can replace the instruments and patterns you just recorded. ACID GEN and GENERATE T4 work on the selected track instead.
+![Select the key and scale](images/rhythmer/020-sampleheldkeys.png)
 
-## Optional: add your own Break loop on track 5
+| Bar | Step / note | Gate in order |
+| --- | --- | --- |
+| 1 | 1/36 · 7/36 · 11/48 · 13/36 | 2.4, 1.3, 1.1, 2.4 |
+| 2 | 1/32 · 7/32 · 11/44 · 13/32 | 2.4, 1.3, 1.1, 2.4 |
+| 3 | 1/34 · 7/34 · 11/46 · 13/34 | 2.4, 1.3, 1.1, 2.4 |
+| 4 | 1/31 · 7/31 · 11/43 · 13/31 | 2.4, 1.3, 1.1, 2.4 |
 
-1. Hold **PAD BANK** and press pad 2 to select track 2.
-2. The track is empty, so Stage opens with the track types, as on the MPC:
-   **Drum** (an empty kit, samples from the card, or a recording),
-   **Keygroup** (an instrument played across the keys), **Plugin** (a
-   plug-in instrument), **MIDI** (an external instrument on the MIDI Out
-   jack or USB) and **Audio** (a recording of the input).
+## 5. T4 · FM-106
 
-If it plays at half/double the intended speed, check the source's bar count. Changing Grain knobs alone does not trigger stretching: hold pad 3 STRETCH on page 2, keep it held and turn to page 5. LOOP VARIATIONS requires LOOP mode, playback and PATTERN HOLD off. See the [Break instructions](guide/MANUAL_020_EN.md#12-load-a-break-and-return-to-its-controls) before using those pages.
+Choose A68 Synth Pad. Play Cm7, Abmaj7, Bbadd9 and Gm7 in order. Start on beat one and release on beat four. The table uses MIDI note numbers so octave naming cannot shift the voicing.
 
-## If you get stuck
+| Bar | Step / note | Gate in order |
+| --- | --- | --- |
+| 1 | 1/60+63+67+70 | 12 |
+| 2 | 1/56+60+63+67 | 12 |
+| 3 | 1/58+62+65+60 | 12 |
+| 4 | 1/55+58+62+65 | 12 |
 
-   ![The plug-in picker](images/screens/plugins.png)
+## 6. T5 · Acid Engine
 
-5. Press **SAMPLE** to open Stage, and play the pads. To set the key and
-   scale the pads play in, hold **SAMPLE** to see **Keys** and turn **K1**
-   for the root, **K2** for the scale and **K3** for the pad layout. Press
-   **−** / **+** to change the octave.
+Choose SQUELCH. Play the written line to match the lesson. For an alternative, use CLIPS → SHIFT + B3 → ACID GEN on a copy. The generator will make a different line.
 
-   ![Keys](images/screens/keys.png)
+| Bar | Step / note | Gate in order |
+| --- | --- | --- |
+| 1 | 2/48 · 4/55 · 7/48 · 10/60 · 12/55 · 15/48 | 0.75, 0.65, 0.8, 0.65, 1.1, 0.8 |
+| 2 | 2/44 · 4/51 · 7/44 · 10/56 · 12/51 · 15/44 | 0.75, 0.65, 0.8, 0.65, 1.1, 0.8 |
+| 3 | 2/46 · 4/53 · 7/46 · 10/58 · 12/53 · 15/46 | 0.75, 0.65, 0.8, 0.65, 1.1, 0.8 |
+| 4 | 2/43 · 4/50 · 7/43 · 10/55 · 12/50 · 15/43 | 0.75, 0.65, 0.8, 0.65, 1.1, 0.8 |
 
-6. Press **SAMPLE** again for **PRESETS**, the first page of **B1**. Turn
-   the encoder to step through the plug-in's presets, or push it for the
-   whole list. **K1**–**K3** are **FILTER**, **ECHO** and **SPACE** on
-   every plug-in.
+## 7. T6 · Break Engine
 
-   ![Stage PRESETS on a plug-in track](images/screens/stagepluginpresets.png)
+Use a two-bar loop you have permission to use. Select LOAD A and K1 LOAD BARS 2, choose a WAV and push. Allow preparation to finish. The straight clip is just a starting point. Replace its slice notes in ROLL to match the table. On beat four of bar four hold pad 7 on BRK PERF → ROLLS for 1/8 UP. FX7 is a command, not slice 7. Your loop will sound different.
 
-7. Press **B1** for **EDIT**, its next page: the plug-in's own parameters
-   come on **K1**–**K3**, in rows of three. Turn the encoder to move through
-   the rows, and press **−** / **+** for the plug-in's page before or after.
+![Hold a performance pad](images/rhythmer/020-break-perf-0.png)
 
-   ![Stage EDIT: a plug-in's parameters](images/screens/stagepluginedit.png)
+| Bar | Step / pad | Gate in order |
+| --- | --- | --- |
+| 1 | 1/1 · 3/2 · 5/3 · 7/4 · 9/5 · 11/6 · 13/7 · 15/8 | 2, 2, 2, 2, 2, 2, 2, 2 |
+| 2 | 1/9 · 3/10 · 5/11 · 7/12 · 9/13 · 11/14 · 13/15 · 15/16 | 2, 2, 2, 2, 2, 2, 2, 2 |
+| 3 | 1/1 · 3/2 · 5/3 · 7/4 · 9/5 · 11/6 · 13/5 · 15/8 | 2, 2, 2, 2, 2, 2, 2, 2 |
+| 4 | 1/9 · 3/10 · 5/11 · 7/12 · 9/13 · 11/14 · 13/FX7 | 2, 2, 2, 2, 2, 2, 4 |
 
-Record the plug-in track the same way as the kit in
-[step 6](#6-record-a-beat).
+## 8. Balance, save and check the original
 
-## 8. Save the project
+Press **PAD FX + KNOB FX**. Select each strip and set its fader using the starting levels above. Turn down T6 if its loop covers the kit.
 
-Rhythmer saves the project by itself, three seconds after you last used a
-control while nothing plays. A new project is saved as **Project 1**,
-**Project 2** and so on. To give it a name of its own:
+![Select a strip in MIXER](images/rhythmer/030-mixer.png)
 
-1. Press **SHIFT** + **Pad 16** to open **Project**.
-2. Press **B1** (**SAVE AS**).
+Press **SHIFT + pad 16**, release SHIFT, then **B1 SAVE AS**. Choose a folder, **B3 USE FOLDER**, type **FIRST GROOVE** and press **B3 SAVE**. Wait for SAVED. From Project choose **B2 OPEN**, select that project and load. Play the loop. Use **SHIFT + B1 SAVE AS** on Project to create **GROOVE LIVE** before the next exercise.
 
-![Project: SAVE AS, OPEN, NEW](images/screens/project.png)
+![Choose a project folder](images/rhythmer/020-save-folder.png)
 
-Rhythmer asks for a name. The pads type like phone
-keys: each pad shows the letter it types next. Pad 14 types a space, pad 15
-switches to digits and pad 16 deletes. Turn the encoder to move the cursor.
-Press **B3** (**SAVE**) or push the encoder to save. Press **B1** to cancel.
+## 9. Try one hat variation · 01:29
 
-![Naming a project](images/screens/nameproject.png)
+### Change one rhythm with KIT LANE
 
-Projects are saved in `Rhythmer/Projects` on the card. To open another
-project, press **B2** (**OPEN**) on the Project page.
+1. Select **Rhythmer Kit**. Press **SEQ**, use B1 to find **CLIPS**, select the clip and press **SHIFT + B3**. Turn to **KIT LANE** and push. A native Drum track does not offer this item.
+2. Tap the pad to edit. Check the pad number. Hold **SHIFT** and tap a pad to lock or unlock it against lane generation. A lock does not mute the pad.
+3. Turn to **ROLE** and push through Kick, Snare, Hat, Perc, Tom and Clap. Choose the rhythm explicitly. This leaves the loaded sound alone. Set **K1 DENSITY** for hits, **K2 GHOST** for quieter notes and **K3 END FILL** for the final four steps. Change **VARIATION** to try a different placement.
+4. The strip shows the first 16 steps. **X** is a strong hit, **o** a regular hit, **+** a ghost and **.** a rest. Start playback of this clip and wait for the count-in. **B2 PREVIEW** temporarily plays the new lane. **B2 REVERT** restores the original. Adjusting a setting ends preview, so preview again.
+5. **B3 APPLY** replaces only the chosen lane. If it contains no new hits, press APPLY again within four seconds only if you want to clear it. **B1 BACK** exits without applying a preview. A locked pad, an unloaded pad, a Euclidean lane or a full clip can prevent an edit. Save the project to keep the notes. Locks are session controls.
 
-## 9. Exit Rhythmer
+Try pad 4, HAT, density 50, ghost 20, end fill 25 and variation 1. Listen with B2 and use REVERT for the original groove. The video shows the candidate rhythm over the backing loop.
 
-Press **POWER** briefly. The Exit screen opens:
+## 10. Keep the last bar · 01:43
 
-- **B1** (**STAY**): go back to Rhythmer.
-- **B2** (**POWER OFF**): save the project and switch the MPC off.
-- **B3** (**MPC APP**): save the project and go back to the stock app until
-  the next time the MPC is switched on.
+On T6 choose **CLIPS → SHIFT + B3 → BREAK GEN → BRK PERF**. Play a fresh roll near the end, then stop.
 
-![The Exit screen](images/screens/exitcard.png)
+### Save a live break with KEEP PERF
 
-The [full manual](guide/MANUAL_020_EN.md) explains instrument replacement, User Sound/Kit saving and the six Break pages. Use the [button reference](guide/QUICK_REFERENCE_020_EN.md) to distinguish selecting a track, opening its instrument and choosing its pattern.
+1. Play the Break clip in normal clip playback, outside Song. Wait through the count-in. In **BRK PERF**, play a roll or switch between loaded A and B sources. Leave recording off for this exercise.
+2. Press **STOP** just after the phrase. Return with **B1 BACK** to **BREAK GEN** and choose **KEEP PERF** before restarting. If you left the menu, reopen **CLIPS → SHIFT + B3 → BREAK GEN** on the same track.
+3. Push to switch between the last **1 BAR** and **2 BARS**. Check the destination bank and pad. Press **B3 KEEP**. The source clip stays selected. On CLIPS select the displayed destination to hear the copy, then save the project.
+4. If no performance was captured, play a command inside the last bar and stop again. If the destination changed, check it before confirming. If there is no free clip, save your work and make room first.
 
+The copy holds repeating slice notes and performance commands including the starting A/B side. It still needs the source samples. It is not a rendered WAV. A pending take is temporary.
 
-Based on Melodee by Kerem Kiliç (Ellic Studio), sample-base and credited engine projects.
+## 11. Fade the break back in · 01:56
+
+Store the full mix first. Lower T6 in MIXER, come back to MIX SNAPSHOTS and recall slot 1 over one bar at 100%.
+
+### Recall a mix with MIX SNAPSHOTS
+
+1. Finish recording. Open **CLIPS → SHIFT + B3 → MIX SNAPSHOTS**. **SHIFT + pad 1** stores the current mix in slot 1. The slot strip shows X for a saved mix and a dot for an empty slot.
+2. Leave with **B3 DONE**. Change one channel level in MIXER. Return and store slot 2. To replace a filled slot, repeat **SHIFT + the same pad** within four seconds. To clear a slot repeat **ERASE + that pad** within four seconds.
+3. Press PLAY. Set **K1 TIME** to NOW, one beat, one bar, two bars or four bars. **K2 CURVE** shapes the transition. Use LINEAR for a steady fade. **K3 AMOUNT** sets how far the mix travels toward the saved values. Tap pad 1 without SHIFT. With transport stopped the change is immediate.
+4. At **100%**, track mutes, Rhythmer Kit pad mutes and matching internal effect bypass states switch at the end. Use a smaller amount to keep those switches as they are. Save a return slot before experimenting. Recall changes the live mix directly.
+
+The slots hold levels, pan, sends A–D and sampler filter/resonance for matching live tracks. They do not switch presets, rewrite clips or capture every plug-in knob. Save the project to keep the slots. After reopening, return here and tap a filled pad.
+
+## 12. Arrange the original four instruments · 02:10
+
+Leave T6 out of the arrangement. Use pad 2 to start with the kit. The film plays the seven sections in real time, starting at 02:17.
+
+### Turn four clips into a song
+
+**GENERATE SONG** can create sounds and notes. **ARRANGE SONG** uses four existing, consecutive tracks. For a new arrangement, stop playback and recording, select a non-empty MIDI clip on each track and unfreeze the tracks if needed. Audio clips cannot be used here.
+
+1. Open **CLIPS → SHIFT + B3 → ARRANGE SONG**. Tap pad 1–13 to set the first track. Pad 2 selects tracks 2–5. The four pads light together if pad lights are on. B2 steps through the standard four-track groups.
+2. Turn through the section list to inspect the actual track numbers. The table below uses the First Groove example. Choose **B1 BACK** to leave the song untouched.
+3. Press **B3 APPEND** once. The project needs room for seven unused scenes, markers and song clips. This adds 40 bars after the existing song. Doing it again adds another arrangement. Check SONG before saving. Use **SHIFT + −** immediately to undo the whole append.
+
+| Section | Bars added | Tracks in the lesson |
+| --- | --- | --- |
+| Intro | 4 | 4 |
+| Groove | 8 | 2, 3, 4 |
+| Build | 4 | 2, 3, 5 |
+| Drop | 8 | 2, 3, 4, 5 |
+| Breakdown | 4 | 4, 5 |
+| Variation | 8 | 2, 4, 5 |
+| Outro | 4 | 2 |
+
+## 13. Reopen the performance copy
+
+Save GROOVE LIVE, then OPEN that file. Check SONG for the seven sections, T6 CLIPS for the saved performance and MIX SNAPSHOTS for slot 1. Reopen FIRST GROOVE if you want the unarranged loop. Keep both projects and their sample files together on the card.

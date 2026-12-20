@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// A track's pattern chain (round 2, seq-sheet2 B): the patterns tapped in
-// order while Seq is held, each played once through and the next at its end,
-// round again; a song for one track without opening Song. The first tap
-// launches as ever (on its bar while playing, Launch) and starts the chain; each
-// tap after it in the same hold adds a pattern. The chain is queued a
+// A track's pattern chain (round 2, seq-sheet2 B): with Seq held, a pad held
+// and the pads tapped meanwhile, in order, each played once through and the
+// next at its end, round again; a song for one track without opening Song. The
+// held pad launches as a tap would (on its bar while playing, Launch) and
+// starts the chain at the first pad tapped; each one after adds a pattern.
+// Taps alone in one hold each launch (D7-A). The chain is queued a
 // pattern at a time: in the last bar of the one playing the next is launched
 // for the bar line, where it begins as this one ends. A pattern launched by
 // hand, a single tap, ends it; the song playing leaves it be. Shift + pads
@@ -15,6 +16,7 @@
 #include "rhythmer/shell/context.h"
 #include "rhythmer/engine/engine_host.h"
 #include "rhythmer/shell/sequences.h"
+#include "rhythmer/shell/pattern_name.h"
 #include <algorithm>
 #include <string>
 
@@ -31,14 +33,17 @@ void Context::chain_start(unsigned pattern) {
 
 void Context::chain_add(unsigned pattern) {
     auto& tr = track();
-    if (tr.chain_count >= max_chain) { notice("Chain full"); return; }
+    if (tr.chain_count >= max_chain) { notice(ui::Icon::Pattern, "Chain full"); return; }
     if (!tr.chain_count) { chain_start(pattern); return; }
     tr.chain[tr.chain_count++] = uint8_t(pattern % pattern_count);
-    bool sequences = chain_lead == int(ui.track % track_count);
-    std::string shown = sequences ? "SEQ " : "";
-    for (unsigned n = 0; n < tr.chain_count && n < 4; ++n) shown += (n ? " > " : "") + std::string(sequences ? "" : "P") + std::to_string(tr.chain[n] + 1);
-    if (tr.chain_count > 4) shown += " +" + std::to_string(tr.chain_count - 4);
-    notice("Chain " + shown);
+    // The chain in three words at most, as far as they go, then how many more: "A1 > A2 > A3", "A1 > A2 +3", "Scene 1 > 2",
+    // "Scene 1 +4".
+    const bool sequences = chain_lead == int(ui.track % track_count);
+    const unsigned count = tr.chain_count, room = sequences ? 2 : 3, named = count <= room ? count : room - 1;
+    std::string shown = sequences ? "Scene " : "";
+    for (unsigned n = 0; n < named; ++n) shown += (n ? " > " : "") + (sequences ? std::to_string(tr.chain[n] + 1) : pattern_name(tr.chain[n]));
+    if (count > named) shown += " +" + std::to_string(count - named);
+    notice(ui::Icon::Pattern, shown);
     dirty = true;
 }
 

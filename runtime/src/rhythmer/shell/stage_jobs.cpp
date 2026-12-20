@@ -33,10 +33,10 @@ void Context::plugin_preset_turn(int delta) {
     auto programs = plugins->programs(t.plugin);
     if (programs.list.empty()) return;
     int at = 0;
-    if (ui.preset_due && ui.presets_entry == t.plugin) at = ui.presets_cursor;
+    if (ui.preset_due && ui.pending_entry == t.plugin) at = ui.pending_program;
     else for (size_t n = 0; n < programs.list.size(); ++n) if (programs.list[n].index == programs.current) at = int(n);
-    ui.presets_entry = t.plugin;
-    ui.presets_cursor = uint16_t(preset_index(int64_t(at) + delta, programs.list.size()));
+    ui.pending_entry = t.plugin;
+    ui.pending_program = uint16_t(preset_index(int64_t(at) + delta, programs.list.size()));
     ui.preset_due = std::max<uint32_t>(now + stage_preset_ms, 1);
 }
 
@@ -47,27 +47,27 @@ void Context::remote_preset(int steps) {
         plugin_preset_turn(steps);
         if (still) return;
         const auto programs = plugins->programs(t.plugin);
-        if (ui.preset_due && ui.presets_entry == t.plugin && ui.presets_cursor < programs.list.size())
-            notice(programs.list[ui.presets_cursor].name); // its name now, wherever you are; it loads once the knob rests
+        if (ui.preset_due && ui.pending_entry == t.plugin && ui.pending_program < programs.list.size())
+            notice(ui::Icon::Plug, notice_name(programs.list[ui.pending_program].name)); // its name now, wherever you are; it loads once the knob rests
         else if (programs.list.empty())
-            notice(programs.finding ? "Looking for presets" : "No presets in this plug-in");
+            notice(ui::Icon::Ban, programs.finding ? "Still loading" : "No presets"); // still looking for them, or none
         return;
     }
     if (t.engine == EngineKind::Midi) { // PROGRAM 1-128 (0: none sent), sent as the PROGRAM page sends it
         const int was = t.params[midi_track::Program], next = std::clamp(was + steps, 1, 128);
         if (next == was) return;
         apply({Binding::Kind::Param, midi_track::Program, 0, 128, was}, next);
-        notice("Program " + std::to_string(t.params[midi_track::Program]));
+        notice(ui::Icon::Din, "Program " + std::to_string(t.params[midi_track::Program]));
         return;
     }
-    notice("Preset knob: plug-in and MIDI tracks");
+    notice(ui::Icon::Ban, "Plug-in or MIDI"); // the preset knob: plug-in and MIDI tracks
 }
 
 void Context::stage_tick(uint32_t at) {
     if (!ui.preset_due || at < ui.preset_due) return;
     ui.preset_due = 0;
     if (track().engine == EngineKind::Plugin) { // PRESETS: the plug-in's own
-        if (track().plugin == ui.presets_entry) choose_plugin_program(ui.presets_cursor);
+        if (track().plugin == ui.pending_entry) choose_plugin_program(ui.pending_program, ui.pending_entry);
         return;
     }
     std::array<uint16_t, max_listed> list {};

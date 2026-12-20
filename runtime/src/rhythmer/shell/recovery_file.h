@@ -171,15 +171,15 @@ inline bool replace_chunk(std::vector<uint8_t>& bytes,const char* tag,const std:
     }
     append_text(next,tag,value);bytes=std::move(next);return true;
 }
-inline std::string pin_legacy_identity(const std::string& path, const std::string& display_name = {}) {
+inline std::string pin_legacy_identity(const std::string& path, const std::string& display_name = {}, const std::string& duplicate = {}) {
     std::ifstream in(path,std::ios::binary);
     std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(in),{}};
     if(bytes.size()<8||std::memcmp(bytes.data(),"MELODEE1",8))return "Could not identify project";
     const auto raw=text_chunk(bytes,"RID1");
     const bool identified=raw.size()==33&&raw[0]==32&&valid_id(raw.substr(1));
-    if(identified&&display_name.empty())return {};
+    if(duplicate.empty()&&identified&&display_name.empty())return {};
     // Explicit Rename/Move keeps legacy identity without changing its musical state.
-    if(!identified&&!replace_chunk(bytes,"RID1",std::string(1,char(32))+legacy_id(path)))return "Invalid project identity";
+    if((!identified||!duplicate.empty())&&!replace_chunk(bytes,"RID1",std::string(1,char(32))+(duplicate.empty()?legacy_id(path):new_id())))return "Invalid project identity";
     if(!display_name.empty()) {
         const auto original=text_chunk(bytes,"PROJ");
         if(original.empty()||size_t(uint8_t(original[0]))+1>original.size())return "Invalid project name";
@@ -187,6 +187,6 @@ inline std::string pin_legacy_identity(const std::string& path, const std::strin
         const auto value=std::string(1,char(shown.size()))+shown+original.substr(size_t(uint8_t(original[0]))+1);
         if(!replace_chunk(bytes,"PROJ",value))return "Invalid project data";
     }
-    return atomic_write(path,bytes);
+    return atomic_write(duplicate.empty()?path:duplicate,bytes);
 }
 } // namespace rhythmer::recovery_file

@@ -6,16 +6,17 @@
 // soft keys name each button's page, with a dot a page under a cycle. Every
 // track gives the buttons the same jobs: B1 the source, B2 how it plays, B3
 // where it goes. A kit: B1 Trim / Layers / Tune / Amp Env, B2 Play / Colour /
-// Follow / Cloud, B3 Mix / Sends / Filter / Filt Env / Kit filter, on the last pad hit;
+// Follow / Cloud, B3 Mix / Sends / FX (the pad's own chain) / Filter (the kit's on Shift + K) / Filt Env, on the last pad hit;
 // a PLUGIN track (a synth: Melodee Poly, PD and Chip are plug-ins): B1 its
 // presets (or its face when it has none), its own screen and its parameters,
 // where Shift + B1-B3 are PLUG-INS, PRESETS and TRANSPORT; B2 arp and chord,
 // B3 mix, sends, effects; a MIDI track: B1 device, program, CC, B2 arp and
 // chord, B3 EDIT (the Edit page); an empty track what it becomes. The wheel fine-edits the card touched last
 // (PRESETS: walks the presets; EDIT: the rows; an empty track: walks its list), Push moves to the next card
-// (PRESETS: the whole list; FX: the next effect, then the open slot, where Push opens the effect picker; an empty
-// track: makes it),
-// Shift + Push is Back.
+// (PRESETS: the whole list; an empty track: makes it), Shift + Push is Back. FX keeps the mixer's FX block's map
+// ((b) step 6): Minus / Plus the effect before or after and the open slot after the last, Push the effect in hand on
+// its FX page (the plus: the effect picker, back here once one is in), a MUTE tap switches it off or on, ERASE takes
+// it out.
 // The pads play the track; on a kit the pad played is the pad edited.
 #include "rhythmer/shell/ask.h"
 #include "rhythmer/engine/arp.h"
@@ -29,23 +30,31 @@
 #include "rhythmer/model/print.h"
 #include "rhythmer/model/scales.h"
 #include "rhythmer/pages/input_meter.h"
+#include "rhythmer/pages/note_fx_page.h"
 #include "rhythmer/pages/sampler_common.h"
+#include "rhythmer/shell/key_marks.h"
 #include "rhythmer/shell/key_pick.h"
 #include "rhythmer/shell/meter_lights.h"
 #include "rhythmer/shell/new_track.h"
 #include "rhythmer/shell/sample_library.h"
 #include "rhythmer/shell/pad_colour.h"
+#include "rhythmer/shell/note_fx_view.h"
 #include "rhythmer/shell/pad_tuner.h"
 #include "rhythmer/shell/sound_list.h"
 #include "rhythmer/shell/print_engine.h"
 #include "rhythmer/shell/stage_map.h"
 #include "rhythmer/shell/zoom_view.h"
+#include "rhythmer/ui/app_look.h"
 #include "rhythmer/ui/waveform.h"
 #include "rhythmer/ui/widgets.h"
+#include "rhythmer/shell/free_length.h"
+#include "rhythmer/shell/pattern_name.h"
+#include "rhythmer/ui/pad_grid.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace rhythmer {
@@ -133,7 +142,7 @@ void preset_picture(Paint& p, const Snapshot& s) {
     unsigned sound = list[size_t(at)];
     bool starred = s.ui.settings.favourite(unsigned(t.engine), sound);
     auto name = name_of(sound);
-    auto poster = p.fit(name, plain(s.ui.preset_due ? colour::amber : colour::text, 30, Weight::SemiBold), pw - 30, type::title);
+    auto poster = p.fit(name, plain(s.ui.preset_due ? colour::amber : colour::text, type::hero, Weight::SemiBold), pw - 30, type::title);
     float nw = std::min(p.width(name, poster), pw - 30);
     p.text(name, px + 4, top + 14, nw, 36, poster);
     if (starred) icon(p, Icon::Star, px + 4 + nw + 8, top + 22, 16, c, 1.5f);
@@ -235,7 +244,7 @@ void sends_picture(Paint& p, const Snapshot& s) {
     const bool pad_view = t.engine == EngineKind::Sampler;
     const auto& pad = t.pads[t.last_pad % sampler_pads];
     auto send_of = [&](unsigned b) { return pad_view ? (pad.used() ? pad.sends[b] : 0) : m.sends[b]; };
-    juce::String title = pad_view ? pad_name(s, t.last_pad % sampler_pads, false) : track_display_name(s,s.ui.track);
+    juce::String title = pad_view ? pad_name(s, t.last_pad % sampler_pads) : track_display_name(s,s.ui.track);
     if (pad_view && title.isEmpty()) { char label[4]; pad_label(t.last_pad % sampler_pads, label); title = label; } // an empty pad: its place
     p.text(title, px, top + 4, 140, 20, p.fit(title, plain(colour::text, type::list, Weight::SemiBold), 140, type::floor));
     if (pad_view && pad.used() && pad.out) { // sent to a submix (Shift + K2): its name in its colour
@@ -363,7 +372,7 @@ void chord_picture(Paint& p, const Snapshot& s) {
     unsigned n = chord_notes(s.project, t, pad, keys);
     auto ink = t.chord ? c : c.withAlpha(0.35f);
     juce::String name(chord_name(s.project, t, pad));
-    float w = p.text(name, px, top + 2, 150, 32, plain(t.chord ? colour::text : colour::mid, 28, Weight::SemiBold));
+    float w = p.text(name, px, top + 2, 150, 32, plain(t.chord ? colour::text : colour::mid, type::hero, Weight::SemiBold));
     juce::String notes;
     for (unsigned k = 0; k < n; ++k) notes += (k ? "  " : "") + juce::String(note_name(keys[k]));
     p.text(notes, px + w + 10, top + 10, pw - w - 10, 20, plain(ink, type::body, Weight::Medium));
@@ -386,24 +395,26 @@ void chord_picture(Paint& p, const Snapshot& s) {
     }
 }
 
-// FX: the track's whole chain as a strip of six slots, then the one in hand: its name, family, and what it does
-// drawn (pages/fx_drawing.cpp, as FX Select draws it). The open slot after the last (an empty chain's first): Push and
-// a plus.
+// FX: the track's whole chain (a kit's: the last pad's own) as a strip of six slots, then the one in hand: its name,
+// family, and what it does drawn (pages/fx_drawing.cpp, as FX Select draws it). The open slot after the last (an empty
+// chain's first): Push and a plus.
 void fx_picture(Paint& p, const Snapshot& s) {
-    const auto& t = s.track();
-    const unsigned count = t.fx.count(), last = count < t.fx.size ? count : count - 1;
-    const unsigned slot = std::min<unsigned>(s.ui.fx_cursor[UiState::cursor_of(s.ui.track)], last);
-    fx_strip(p, t.fx, slot, colour_of(s), top + 6);
-    fx_in_hand(p, s, t.fx, slot, colour_of(s), top + 54, bottom - 4);
+    const unsigned chain = stage_fx_chain(s.track(), s.ui.track);
+    const auto& fx = s.project.chain(chain);
+    const unsigned count = fx.count(), last = count < fx.size ? count : count - 1;
+    const unsigned slot = std::min<unsigned>(s.ui.fx_cursor[UiState::cursor_of(chain)], last);
+    fx_strip(p, fx, slot, colour_of(s), top + 6);
+    fx_in_hand(p, s, fx, slot, colour_of(s), top + 54, bottom - 4);
 }
 
 juce::String seconds(uint32_t frames) {
     char text[24];
-    std::snprintf(text, sizeof(text), "%.3f s", frames / 44100.0);
+    std::snprintf(text, sizeof(text), "%.3f s", frames / double(dsp::model_rate));
     return text;
 }
 
-// LAYERS (roadmap P3): the last pad's four layers as rows, the one in hand lit (K1), a sounding one tinted; each its
+// LAYERS (roadmap P3): the last pad's eight layers, four rows in view (they scroll with the one in
+// hand, K1, lit; a bar at the right edge shows where once a layer past 4 is used), a sounding one tinted; each its
 // sample, its tune and level over the pad's, and on the right how a hit reaches it: Velocity its range across
 // 1-127 (K2 and K3 its ends), Cycle a dot a layer with its own turn lit, Random every dot half lit.
 void layers_picture(Paint& p, const Snapshot& s) {
@@ -415,29 +426,31 @@ void layers_picture(Paint& p, const Snapshot& s) {
     unsigned used = 0;
     for (unsigned n = 0; n < pad_layers; ++n) turn[n] = pad.layer(n).used() ? used++ : pad_layers;
     constexpr float gap = 4;
-    const float rh = (zone::picture_h - 6 - gap * (pad_layers - 1)) / pad_layers, lane_x = px + 168, lane_w = pw - 172;
-    for (unsigned n = 0; n < pad_layers; ++n) {
+    constexpr unsigned rows = 4;
+    const unsigned first = hand < rows ? 0 : hand - (rows - 1);
+    const float rh = (zone::picture_h - 6 - gap * (rows - 1)) / rows, lane_x = px + 168, lane_w = pw - 172;
+    bool past = first > 0;
+    for (unsigned n = rows; n < pad_layers; ++n) past |= pad.layer(n).used();
+    if (past) {
+        const float bar_h = zone::picture_h - 6, step = bar_h / pad_layers;
+        p.fill(px + pw - 2, top + 3, 2, bar_h, colour::line, 1);
+        p.fill(px + pw - 2, top + 3 + first * step, 2, rows * step, colour::mid, 1);
+    }
+    for (unsigned n = first; n < first + rows; ++n) {
         const PadLayer l = pad.layer(n);
-        const float y = top + 3 + n * (rh + gap);
+        const float y = top + 3 + (n - first) * (rh + gap);
         const bool in_hand = n == hand, sounding = l.used() && pad_voices(s.heads, int(kit), l.sample).sounding > 0;
-        p.fill(px, y, pw, rh, sounding ? c.withAlpha(0.2f) : in_hand ? colour::raised : colour::surf, 5);
-        if (in_hand) p.ring(px, y, pw, rh, c, 5, 1.2f);
-        // the layer's number, filled in the track colour while in hand
-        if (in_hand) p.fill(px + 5, y + rh / 2 - 9, 18, 18, c, 4);
-        else p.ring(px + 5, y + rh / 2 - 9, 18, 18, l.used() ? colour::mid : colour::dim, 4, 1);
-        p.text(juce::String(n + 1), px + 5, y + rh / 2 - 9, 18, 18, plain(in_hand ? colour::bg : l.used() ? colour::sec : colour::dim, type::small, Weight::SemiBold),
-               juce::Justification::centred);
-        const float nx = px + 30, nw = lane_x - nx - 6;
-        if (!l.used()) { p.text(juce::String::fromUTF8("\xe2\x80\x94"), nx, y, nw, rh, plain(colour::dim, type::body)); continue; }
-        juce::String name = name_case(juce::String(s.project.samples[l.sample % sample_slots].name));
-        const bool offsets = n && (l.pitch || l.fine || l.gain);
-        p.text(name, nx, offsets ? y + 2 : y, nw, offsets ? 16 : rh, p.fit(name, plain(sounding || in_hand ? colour::text : colour::sec, type::body, Weight::Medium), nw, type::floor));
-        if (offsets) {
+        ListRow r; // a list row (ui::list_row): the one in hand raised with the accent bar, a sounding one tinted
+        r.number = juce::String(n + 1); r.current = in_hand; r.accent = c; r.h = rh; r.lane = px + pw - lane_x - 1; // the names end 6 px before the lane
+        if (sounding) r.played = 1;
+        if (!l.used()) { r.name = juce::String::fromUTF8("\xe2\x80\x94"); r.dim = true; list_row(p, px, y, pw, r); continue; }
+        r.name = name_case(juce::String(s.project.samples[l.sample % sample_slots].name));
+        if (n && (l.pitch || l.fine || l.gain)) { // its tune and level over the pad's
             juce::String tune = l.pitch || l.fine ? (l.pitch >= 0 ? "+" : "") + juce::String(l.pitch) + " st" : juce::String();
             juce::String level = l.gain ? (l.gain > 0 ? "+" : "") + juce::String(l.gain / 100.0, 1) + " dB" : juce::String();
-            juce::String both = tune + (tune.isNotEmpty() && level.isNotEmpty() ? dot : juce::String()) + level;
-            p.text(both, nx, y + rh - 15, nw, 13, plain(colour::mid, type::small));
+            r.sub = tune + (tune.isNotEmpty() && level.isNotEmpty() ? dot : juce::String()) + level;
         }
+        list_row(p, px, y, pw, r);
         const float ly = y + rh / 2;
         if (pad.layer_play == LayerPlay::Velocity || pad.layer_play == LayerPlay::Cc) { // 1..127 across the lane (CC, issue 66: the controller's values), the range filled, its ends in K2's and K3's shades
             auto x_of = [&](int v) { return lane_x + lane_w * float(v - 1) / 126.0f; };
@@ -485,6 +498,7 @@ ui::SoftKeys tune_keys(const Snapshot& s) {
     const auto& pad = sampler_pad(s);
     const auto tuning = pad_tuning(s.project.samples[pad.sample % sample_slots], pad);
     ui::SoftKeys keys {{tuning.known ? "TUNE " + juce::String(note_letter(unsigned(tuning.pitch_class))) : juce::String("TUNE"), "", ""}, -1, colour_of(s)};
+    keys.same_name = 1; // no note found: TUNE, the page's own word, and still a Shift job
     if (!tuning.known || warped_by_pitch(s)) keys.tints[0] = colour::dim;
     return keys;
 }
@@ -545,28 +559,26 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         float gx = px, gy = bottom - 14;
         auto glyph = [&](Icon i, bool on) { icon(p, i, gx, gy, 12, on ? c : colour::dim, 1.6f); gx += 18; };
         glyph(pad.play == PadPlay::Gate ? Icon::Fader : Icon::OneShot, true);
-        glyph(Icon::Loop, pad.loop);
-        if (pad.loop && pad.loop_lock) glyph(Icon::Lock, true);
+        const LoopWay loops = pad.loop_way();
+        glyph(loops == LoopWay::PingPong ? Icon::Swap : loops == LoopWay::Quantum ? Icon::Endless : Icon::Loop, pad.loop);
+        if (pad.loop && pad.loop_lock && !pad.quantum) glyph(Icon::Lock, true);
         glyph(Icon::Reverse, pad.reverse);
         if (page.kind == StageKind::Trim && s.ui.trim_zoom) {
             double times = zoom_factor(s.sample.frames, s.ui.trim_zoom);
-            p.text(juce::String::fromUTF8("\xc3\x97") + (times < 10 ? juce::String(times, 1) : juce::String(int(std::lround(times)))), gx, gy - 1, 44, 14, caps_text(c));
+            zoom_readout(p, times, gx, gy - 1, 44, 14, c);
         }
     };
     // Volume and pan, as two thin meters at the sides.
-    p.fill(px, wy, 5, wh, colour::line, 2.5f);
-    float vol = pad.level / 127.0f;
-    p.fill(px, wy + wh * (1 - vol), 5, wh * vol, c, 2.5f);
-    p.fill(px + pw - 5, wy, 5, wh, colour::line, 2.5f);
-    p.fill(px + pw - 7, wy + wh / 2 - 0.5f, 9, 1, colour::dim);
-    p.fill(px + pw - 7, wy + wh / 2 - 3 + pad.pan / 50.0f * (wh / 2 - 3), 9, 6, knob_shade(s.ui.track, 2), 1.5f);
+    side_meters(p, px, wy, pw, wh, pad.level / 127.0f, pad.pan / 50.0f, c, knob_shade(s.ui.track, 2));
 
     // Filter and Kit filter: the wave gives a third of its height to the filter's own band below it (frequency, not time).
     const bool band = page.kind == StageKind::Filter || page.kind == StageKind::KitFilter;
     // Tune: the wave gives its foot to the tuner (shell/pad_tuner.h), the note a hit plays and its cents.
     const bool tuner = page.kind == StageKind::Tune && tuner_shown(s);
+    // Play: the wave gives a third of its height to its three values, each under its card's column.
+    const bool play_band = page.kind == StageKind::Play && !stock_sample_mode();
     const float full_h = wh;
-    if (band) wh = std::floor(full_h * 0.64f);
+    if (band || play_band) wh = std::floor(full_h * 0.64f);
     if (tuner) wh = full_h - 27;
     uint32_t frames = s.sample.frames, end = pad.end ? std::min(pad.end, frames) : frames, start = std::min(pad.start, end);
     float region_from = float(start) / frames, region_to = float(end) / frames;
@@ -642,14 +654,21 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
     if (page.kind == StageKind::Trim) { // start, end and loop, each in the colour of its card (the flags over the wave)
         p.fill(sx, wy, 1.5f, wh, knob_shade(s.ui.track, 0));
         p.fill(ex - 1.5f, wy, 1.5f, wh, knob_shade(s.ui.track, 1));
-        if (!pad.loop_lock || pad.loop) { // the loop point: dashed
+        if (pad.loop && pad.quantum) { // Quantum: the stretch of the tail that is held, as a band
+            if (pad.tail_held()) {
+                loop_x = x_of(float(pad.tail.start) / frames);
+                const float to_x = x_of(float(pad.tail.end) / frames);
+                p.fill(loop_x, wy, std::max(2.0f, to_x - loop_x), wh, knob_shade(s.ui.track, 2).withAlpha(0.22f + 0.2f * float(wrap)));
+                for (float d = wy; d < wy + wh; d += 6) p.fill(loop_x, d, 1.4f, 3, knob_shade(s.ui.track, 2));
+            }
+        } else if (!pad.loop_lock || pad.loop) { // the loop point: dashed
             loop_x = x_of(float(std::clamp(pad.loop_point(), start, end)) / frames);
             auto lc = pad.loop ? knob_shade(s.ui.track, 2) : knob_shade(s.ui.track, 2).withAlpha(0.5f);
             for (float d = wy; d < wy + wh; d += 6) p.fill(loop_x, d, 1.4f, 3, lc);
             if (wrap > 0) p.fill(loop_x - 3, wy, 7, wh, knob_shade(s.ui.track, 2).withAlpha(0.25f * wrap)); // lit as it goes round
         }
     }
-    double length = (end - start) / 44100.0;
+    double length = (end - start) / double(dsp::model_rate);
     float ox = sx, ow = std::max(ex - sx, 8.0f);
     if (page.kind == StageKind::AmpEnv || page.kind == StageKind::FiltEnv) {
         bool amp = page.kind == StageKind::AmpEnv;
@@ -667,7 +686,7 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
     float cloud_x = -1;
     if (page.kind == StageKind::Cloud) { // POSITION the line (K1), SIZE the band round it (K2), Spread a paler band, Scan an arrow
         cloud_x = x_of(region_from + (region_to - region_from) * pad.cloud_position / 100.0f);
-        float size = std::max(3.0f, ww / (to - from) * float(0.01 * std::pow(100.0, pad.cloud_size / 100.0) * 44100 / frames));
+        float size = std::max(3.0f, ww / (to - from) * float(0.01 * std::pow(100.0, pad.cloud_size / 100.0) * dsp::model_rate / frames));
         float spread = size * (1 + 3 * pad.cloud_spread / 100.0f);
         auto shade = pad.cloud ? 1.0f : 0.5f;
         // While a cloud is heard its window travels with the grains (Scan); K1's line stays where K1 put it.
@@ -701,19 +720,60 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
     if (band) { // the filter's own band: what it does to each frequency, low to high
         float by = wy + wh + 4, bh = full_h - wh - 4;
         p.fill(wx, by, ww, bh, colour::panel, 2);
-        float hz, q;
-        unsigned shape;
-        bool on = true;
-        if (page.kind == StageKind::Filter) {
-            hz = 20.0f * std::exp2(pad.cutoff / 100.0f * 9.97f); q = 0.7f + pad.resonance * 0.06f;
-            shape = pad.filter == PadFilter::Hpf2 || pad.filter == PadFilter::Hpf4 ? 2 : pad.filter == PadFilter::Bpf2 || pad.filter == PadFilter::Bpf4 ? 1 : 0;
-            on = pad.filter != PadFilter::Off;
-        } else { // the one filter after every pad
-            hz = 20.0f * std::exp2(t.params[sampler::Filter] / 100.0f * 9.97f); q = 0.7f + t.params[sampler::Resonance] * 0.06f;
-            shape = unsigned(t.params[sampler::FilterType]) % 3;
+        struct Curve { float hz, q; unsigned shape, poles; bool on; };
+        const Curve own {20.0f * std::exp2(pad.cutoff / 100.0f * 9.97f), 0.7f + pad.resonance * 0.06f,
+                         pad.filter == PadFilter::Hpf2 || pad.filter == PadFilter::Hpf4 ? 2u : pad.filter == PadFilter::Bpf2 || pad.filter == PadFilter::Bpf4 ? 1u : 0u,
+                         pad.filter == PadFilter::Lpf4 || pad.filter == PadFilter::Hpf4 || pad.filter == PadFilter::Bpf4 ? 4u : 2u, pad.filter != PadFilter::Off};
+        // The one filter after every pad (2-pole), K1-K3 on the sampler pages' Kit filter, Shift + K1-K3 on Stage's FILTER.
+        const Curve kit {20.0f * std::exp2(t.params[sampler::Filter] / 100.0f * 9.97f), 0.7f + t.params[sampler::Resonance] * 0.06f,
+                         unsigned(t.params[sampler::FilterType]) % 3, 2, true};
+        auto curve = [&](const Curve& f, bool dashed) {
+            if (f.on) draw_filter_curve(p, wx, by, ww, bh, f.shape, f.poles, f.hz, f.q, dashed ? colour::sec : knob_shade(s.ui.track, 1),
+                                        knob_shade(s.ui.track, 0), false, dashed);
+            else if (!dashed) p.fill(wx, by + bh / 2, ww, 1, colour::dim);
+        };
+        // F4-B: Stage's FILTER on a kit draws both, the one the pots set bright (the pad's; Shift held, the kit's), the
+        // other dashed.
+        const bool both = page.kind == StageKind::Filter && s.ui.page == PageId::Stage && stage_kit_filter(s.ui, t);
+        const bool kit_hand = page.kind == StageKind::KitFilter || (both && s.ui.shift);
+        if (both) curve(kit_hand ? own : kit, true);
+        curve(kit_hand ? kit : own, false);
+    }
+    if (play_band) { // K1 VOICES as heads (Mono one, Poly four), K2 MUTE GROUP as its pads in the bank, K3 OFFSET in a sixteenth
+        const float by = wy + wh + 4, bh = full_h - wh - 4, gap = 4, cw = (ww - 2 * gap) / 3;
+        for (unsigned k = 0; k < 3; ++k) p.fill(wx + float(k) * (cw + gap), by, cw, bh, colour::panel, 2);
+        const auto shade = [&](unsigned k) { return knob_shade(s.ui.track, k); };
+        { // VOICES: a head a voice, the newest bright
+            const unsigned n = pad.mono ? 1 : 4;
+            const float cx = wx + cw / 2, step = 9;
+            for (unsigned v = 0; v < n; ++v) {
+                const float hx = cx + (float(v) - float(n - 1) / 2) * step, top_y = by + 6 + float(n - 1 - v) * 3;
+                const auto ink = v + 1 == n ? shade(0) : shade(0).withAlpha(0.45f);
+                p.fill(hx - 1, top_y, 2, by + bh - 6 - top_y, ink, 1);
+                p.circle(hx, top_y, 2.5f, ink);
+            }
         }
-        if (on) draw_filter_curve(p, wx, by, ww, bh, shape, 2, hz, q, knob_shade(s.ui.track, 1), knob_shade(s.ui.track, 0), false);
-        else p.fill(wx, by + bh / 2, ww, 1, colour::dim);
+        { // MUTE GROUP: the bank's pads as they sit, the group's lit, the pad in hand white; none: all dim
+            const unsigned bank = (t.last_pad % sampler_pads) / 16, self = t.last_pad % sampler_pads;
+            const float cell = std::floor((bh - 8 - 3 * 2) / 4);
+            const float gw = 4 * cell + 3 * 2;
+            const PadGrid mini {wx + cw + gap + (cw - gw) / 2, by + (bh - gw) / 2, cell, cell, 2, 2};
+            for (unsigned k = 0; k < 16; ++k) {
+                const unsigned n = bank * 16 + k;
+                const auto& other = t.pads[n];
+                const bool in_group = pad.group && other.group == pad.group;
+                const PadCell at = mini.at(k);
+                p.fill(at.x, at.y, cell, cell, n == self ? colour::text : in_group ? shade(1) : colour::line, 1.5f);
+            }
+        }
+        { // OFFSET: the sixteenth after the hit, quarters ticked, where the start waits
+            const float ox = wx + 2 * (cw + gap) + 8, ow = cw - 16, oy = by + bh / 2;
+            p.fill(ox, oy - 0.5f, ow, 1, colour::line);
+            for (int q = 0; q <= 4; ++q) p.fill(ox + ow * float(q) / 4 - 0.5f, oy - (q % 4 ? 3.0f : 6.0f), 1, q % 4 ? 6.0f : 12.0f, colour::dim);
+            const float at = ox + ow * float(pad.offset) / 100.0f;
+            p.fill(ox, oy - 1, at - ox, 2, shade(2), 1);
+            p.fill(at - 1, oy - 9, 2, 18, shade(2), 1);
+        }
     }
     if (page.kind == StageKind::Tune && !tuner) { // a pitch ruler under the wave: two octaves each way, the pad's pitch marked (K1)
         float ry = wy + wh - 8, cx = wx + ww / 2, per = ww / 50;
@@ -753,9 +813,10 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         p.text(cents, wx + ww - 60, ty, 54, th, plain(on ? mark : colour::mid, type::small, Weight::SemiBold), juce::Justification::centredRight);
     }
     modes();
-    // The cards carry the values; the row says only what they cannot: on Trim the length kept (and the file's after
-    // it, dim), on Cloud where the grains come from, at its line.
+    // The cards carry the values; the row says only what they cannot: on Trim the file's length (dim; the length kept
+    // too while Shift's zoom row hides START and END, as it is END less START), on Cloud where the grains come from.
     juce::String middle;
+    const bool kept_shown = s.ui.shift || stock_sample_mode();
     auto right_pair = [&](const juce::String& lead, const juce::String& rest) {
         auto a_style = plain(colour::text, type::small, Weight::SemiBold), b_style = plain(colour::dim, type::small, Weight::SemiBold);
         float bw = p.width(rest, b_style), aw = p.width(lead, a_style), rx = px + pw;
@@ -775,7 +836,7 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         if (heard->slot != pad.sample) into = double(head_through(*heard)) * double(end - start); // another layer's voice: as far through as it is
         juce::String now = seconds(uint32_t(std::clamp(into, 0.0, double(end - start))));
         if ((heard->flags & tap::Loop) && heard->pass) two_part("PASS " + juce::String(heard->pass + 1), dot + now);
-        else two_part(now, " OF " + seconds(end - start));
+        else two_part(now, kept_shown ? " OF " + seconds(end - start) : juce::String());
         return;
     }
     if (page.kind == StageKind::Cloud) { // where the grains come from (or are now), at the line; the file's length dim
@@ -788,7 +849,7 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         p.text(whole, px + pw - bw, bottom - 16, bw + 1, 14, b_style);
         return;
     }
-    if (page.kind == StageKind::Trim) { right_pair(seconds(end - start), seconds(frames)); return; }
+    if (page.kind == StageKind::Trim) { right_pair(kept_shown ? seconds(end - start) : juce::String(), seconds(frames)); return; }
     if (page.kind == StageKind::Play && heads.sounding) { // how many voices sound
         two_part(juce::String(heads.sounding), heads.sounding == 1 ? " VOICE" : " VOICES");
         return;
@@ -799,30 +860,36 @@ void wave_picture(Paint& p, const Snapshot& s, const StagePage& page) {
 // DEVICE (MIDI; round 2, midi-track A): the route, alive (common.cpp's midi_route(), Edit's DEVICE alike).
 void route_picture(Paint& p, const Snapshot& s) { midi_route(p, s, px, top + 4, pw, bottom - top - 8); }
 
-// PROGRAM (MIDI): the program sent, big, and its bank.
+// PROGRAM (MIDI): where the program sent sits among the 128, sixteen a row (K3's card says its number, K1 and K2
+// the bank's). Off: none lit.
 void program_picture(Paint& p, const Snapshot& s) {
-    const auto& t = s.track();
-    using namespace midi_track;
-    int program = t.params[Program], msb = t.params[BankMsb], lsb = t.params[BankLsb];
-    // The program sent, big (or Off), the bank under it when one is set.
-    p.text(program ? juce::String(program) : juce::String("Off"), px, top + 30, pw, 48, plain(program ? colour_of(s) : colour::mid, 44, Weight::SemiBold),
-           juce::Justification::centred);
-    auto bank = [](int v) { return v ? juce::String(v - 1) : juce::String("-"); };
-    if (program && (msb || lsb)) p.text("BANK " + bank(msb) + " / " + bank(lsb), px, top + 86, pw, 14, caps_text(colour::sec), juce::Justification::centred);
+    const int program = s.track().params[midi_track::Program]; // 1-128, 0 Off
+    constexpr float gap = 2, cw = (pw - 15 * gap) / 16, ch = 13, gy = top + (bottom - top - 8 * ch - 7 * gap) / 2;
+    const auto c = colour_of(s);
+    for (int n = 0; n < 128; ++n) {
+        const float x = px + float(n % 16) * (cw + gap), y = gy + float(n / 16) * (ch + gap);
+        p.fill(x, y, cw, ch, n + 1 == program ? c : n % 8 == 0 ? colour::raised : colour::panel, 2); // every eighth a shade up: counting
+    }
 }
 
-// CC (MIDI): the three controllers with their General MIDI names.
+// CC (MIDI): each controller over its card, its General MIDI name and its level as a fader's (the cards say the
+// numbers).
 void cc_picture(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     using namespace midi_track;
-    std::vector<Row> list;
+    constexpr float gap = 4, cw = (pw - 2 * gap) / 3, ft = top + 26, fh = bottom - 8 - ft;
     for (unsigned n = 0; n < 3; ++n) {
-        int number = t.params[size_t(CcNumber1 + int(n))], value = t.params[size_t(Cc1 + int(n))];
+        const int number = t.params[size_t(CcNumber1 + int(n))], value = t.params[size_t(Cc1 + int(n))];
         const char* name = cc_name(unsigned(number));
-        list.push_back({"CC " + juce::String(number), name ? juce::String(name) : juce::String("Controller"), juce::String(value), value / 127.0f, false,
-                        knob_shade(s.ui.track, n)});
+        const juce::String title = name ? juce::String(name) : juce::String("Controller");
+        const float x = px + float(n) * (cw + gap);
+        const auto shade = knob_shade(s.ui.track, n);
+        p.text(title, x + 2, top + 6, cw - 4, 16, p.fit(title, plain(colour::sec, type::body, Weight::Medium), cw - 4, type::floor));
+        p.fill(x, ft, cw, fh, colour::panel, 4);
+        const float lh = fh * float(std::clamp(value, 0, 127)) / 127.0f;
+        if (lh > 0) p.fill(x, ft + fh - lh, cw, lh, shade.withAlpha(0.35f), 4);
+        p.fill(x, ft + fh - lh - 1, cw, 2, shade, 1);
     }
-    rows(p, {}, list, 44); // DEVICE says where they go
 }
 
 // An empty track: what it can become, as a carousel in two steps (shell/new_track.h): the track types in the MPC's
@@ -858,12 +925,16 @@ void glyph_hint(Paint& p, float cy, const juce::String& words, bool armed) {
     }
     p.text(words, 0, cy + 12, zone::width, 14, caps_text(armed ? colour::rec : colour::sec), juce::Justification::centred);
 }
+// An audio pattern with no take: what Seq Record and Play do to it, one pass or bar by bar (D13-B).
+juce::String records_hint(const Snapshot& s) {
+    return "RECORDS " + juce::String(pattern_name(s.track().pattern)) + (audio_take_free(s) ? " BAR BY BAR" : " ONCE");
+}
 void region_picture(Paint& p, const Snapshot& s, const StagePage& page) {
     const auto& r = s.pattern.audio;
     auto c = colour_of(s);
     const float h = 92;
     take_frame(p, s, h);
-    if (!r.used()) { glyph_hint(p, take_y + h / 2 - 8, "RECORDS P" + juce::String(s.track().pattern + 1) + " ONCE", false); return; }
+    if (!r.used()) { glyph_hint(p, take_y + h / 2 - 8, records_hint(s), false); return; }
     const float w = take_span(s, r);
     region_wave(p, s, r, take_x + 2, take_y + 2, w - 4, h - 4, c);
     if (page.kind == StageKind::Fades || page.kind == StageKind::Clip) {
@@ -876,9 +947,12 @@ void region_picture(Paint& p, const Snapshot& s, const StagePage& page) {
         float at = take_x + take_w * float(s.position % std::max<uint32_t>(s.pattern.length, 1)) / std::max<uint32_t>(s.pattern.length, 1);
         p.fill(at, take_y - 2, 1, h + 4, colour::text);
     }
+    // Under it, which take: the header's pattern pill counts the bars (unless it says FREE: then here), K1 WARP and
+    // K2 BPM say whether and at what tempo it keeps time.
     const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
-    juce::String what = juce::String(bars) + (bars == 1 ? " BAR" : " BARS") + juce::String::fromUTF8(" \xc2\xb7 ") + "TAKE " + juce::String(r.take);
-    if (page.kind == StageKind::Warp) { // its beats at its BPM, and whether it keeps to the tempo
+    juce::String what = (audio_take_free(s) ? juce::String(bars) + (bars == 1 ? " BAR" : " BARS") + juce::String::fromUTF8(" \xc2\xb7 ") : juce::String())
+                      + "TAKE " + juce::String(r.take);
+    if (page.kind == StageKind::Warp) { // its beats at its BPM
         const unsigned beat = std::max(1u, s.project.beat_ticks(s.track().pattern)), ticks = unsigned(frames_to_ticks(r.frames, r.warp ? r.tempo : s.tempo));
         const float w = take_span(s, r);
         if (ticks / beat <= 128)
@@ -886,8 +960,6 @@ void region_picture(Paint& p, const Snapshot& s, const StagePage& page) {
                 const bool line = (b * beat) % bar == 0;
                 p.fill(take_x + w * float(b * beat) / std::max(1u, ticks), take_y + h - (line ? 9 : 5), 1, line ? 9 : 5, line ? colour::mid : colour::line);
             }
-        what = juce::String(r.tempo / 10) + "." + juce::String(r.tempo % 10) + " BPM" + juce::String::fromUTF8(" \xc2\xb7 ")
-             + (r.warp ? juce::String("FITS THE TEMPO") : juce::String("AS RECORDED"));
     }
     auto style = plain(colour::mid, type::small, Weight::SemiBold);
     float ww = p.width(what, style);
@@ -925,7 +997,7 @@ void input_picture(Paint& p, const Snapshot& s) {
     } else if (r.used()) {
         region_wave(p, s, r, take_x + 2, take_y + 2, take_span(s, r) - 4, h - 4, c);
     } else {
-        glyph_hint(p, take_y + h / 2 - 8, "RECORDS P" + juce::String(s.track().pattern + 1) + " ONCE", false);
+        glyph_hint(p, take_y + h / 2 - 8, records_hint(s), false);
     }
     // The input's level, left over right; recording, which bar of how many.
     const float my = take_y + h + 10;
@@ -935,9 +1007,10 @@ void input_picture(Paint& p, const Snapshot& s) {
         p.fill(px, sy, pw, 3, colour::line, 1.5f);
         if (level > 0) p.fill(px, sy, pw * level, 3, c, 1.5f);
     }
-    if (running) {
+    if (running) { // a Free take counts its bars without an end (D13-B)
         const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (length + bar - 1) / bar);
-        juce::String where = "BAR " + juce::String(std::min(bars, s.position % length / bar + 1)) + " OF " + juce::String(bars);
+        juce::String where = "BAR " + juce::String(std::min(bars, s.position % length / bar + 1));
+        if (!s.ui.free_growing) where += " OF " + juce::String(bars);
         auto style = plain(colour::rec, type::small, Weight::Bold);
         float ww = p.width(where, style);
         p.text(where, px + pw - ww, my + 12, ww + 1, 14, style);
@@ -985,21 +1058,23 @@ void colours_picture(Paint& p, const Snapshot& s) {
     const auto& t = s.track();
     const unsigned bank = t.bank % sampler_banks;
     constexpr float gap = 4, y0 = top + 18, w = (pw - 3 * gap) / 4, h = (bottom - top - 22 - 3 * gap) / 4;
+    constexpr PadGrid grid {px,y0,w,h,gap,gap};
     p.text("PAD LIGHT COLOURS", px, top, pw, 13, caps_text(colour::sec));
     for (unsigned n = 0; n < 16; ++n) {
-        const unsigned kit = bank * 16 + n, row = 3 - n / 4, column = n % 4;
-        const float x = px + column * (w + gap), y = y0 + row * (h + gap);
+        const unsigned kit = bank * 16 + n;
+        const PadCell at = grid.at(n);
+        const float x = at.x, y = at.y;
         const bool used = t.pads[kit].used();
         const auto fill = used ? pad_colour(s, kit) : colour::surf;
         p.fill(x, y, w, h, fill, 3);
         if (kit == t.last_pad) p.ring(x - 2, y - 2, w + 4, h + 4, colour::text, 5, 2);
         char label[4]; pad_label(kit, label);
-        auto name = used ? pad_name(s, kit, true) : juce::String(label);
+        auto name = used ? pad_name(s, kit) : juce::String(label);
         const int choice=colour_choice(t.pads[kit].colour);
         auto hue=juce::String(!used?"EMPTY":choice==colour_track?"TRACK":choice==colour_own?"CUSTOM":ui::track_colour_names[size_t(choice-1)]);
         p.text(juce::String(label)+" "+hue,x+3,y+1,w-6,11,p.fit(juce::String(label)+" "+hue,plain(ink_on(fill),type::floor),w-6,type::floor));
         auto style = plain(used ? ink_on(fill) : colour::dim, type::small, Weight::SemiBold);
-        p.text(name, x + 5, y + h - 15, w - 10, 13, p.fit(name, style, w - 10, type::floor));
+        cell_name(p, name, x + 5, y + h - 2, w - 10, style);
     }
 }
 
@@ -1075,9 +1150,10 @@ ui::SoftKeys stage_keys(const Snapshot& s) {
         keys.labels[n] = stage_page_at(t, n, sub).key;
         if (stage_page_at(t, n, sub).kind == StageKind::PluginSound && !plugin_has_presets(s)) keys.labels[n] = "PLUG-IN"; // its face
         if (stage_page_at(t, n, sub).kind == StageKind::Trim && instrument) keys.labels[n] = "ZONES"; // round 3 "instrument C"
+        if (stage_opens_edit(t, n)) keys.glyphs[n] = Icon::ArrowRight; // EDIT: a page of its own
         const unsigned shown = stage_shown(g, n, skip); // an instrument pad's B1: no LAYERS, three dots
         keys.dots[n] = uint8_t(shown > 1 ? shown : 0);
-        keys.dot_at[n] = uint8_t(stage_shown_at(g, n, sub, skip));
+        keys.dot_at[n] = uint8_t(n == at.group ? stage_shown_at(g, n, sub, skip) : no_dot);
     }
     return keys;
 }
@@ -1094,6 +1170,8 @@ ui::SoftKeys plugin_shift_keys(const Snapshot& s) {
     const auto& t = s.track();
     const bool chosen = t.plugin < max_plugins;
     ui::SoftKeys keys {{"PLUG-INS", plugin_has_presets(s) ? "PRESETS" : "", chosen ? "TRANSPORT" : ""}, -1, colour_of(s)};
+    keys.glyphs[0] = Icon::ArrowRight; // PLUG-INS and PRESETS are pages of their own
+    if (keys.labels[1].isNotEmpty()) keys.glyphs[1] = Icon::ArrowRight;
     if (chosen) { keys.toggles = 4; keys.lit = s.project.plugins[t.plugin].transport ? 4 : 0; }
     return keys;
 }
@@ -1101,7 +1179,7 @@ bool plugin_presets(const Snapshot& s) { return plugin_has_presets(s) && !s.pres
 // PRESETS: the preset in view, while turning the one under the cursor, else the one it plays (-1: none yet).
 int plugin_preset_at(const Snapshot& s) {
     const auto& list = s.presets.list;
-    if (s.ui.preset_due && s.ui.presets_entry == s.track().plugin) return std::min<int>(s.ui.presets_cursor, int(list.size()) - 1);
+    if (s.ui.preset_due && s.ui.pending_entry == s.track().plugin) return std::min<int>(s.ui.pending_program, int(list.size()) - 1);
     for (size_t n = 0; n < list.size(); ++n) if (list[n].index == s.presets.current) return int(n);
     return -1;
 }
@@ -1160,12 +1238,31 @@ void plugin_sound_picture(Paint& p, const Snapshot& s) {
     }
 }
 
-// The last pad's Cloud on or off, as an LED in the header (its K3 on Shift turns it).
+// A page that is a thing on or off (FOLLOW and CLOUD on a kit, ARP, CHORD, MIDI FX) says it with an LED after its key's label,
+// lit while on (SoftKeys::toggles), and no header pill. The stock profile keeps the stock app's pills.
+bool stock_pills(StageKind kind) { return kind == StageKind::Arp || kind == StageKind::Chord ? stock_controls() : stock_sample_mode(); }
+void page_led(ui::SoftKeys& keys, const Snapshot& s, StageKind kind) {
+    if (keys.active < 0 || keys.active > 2 || stock_pills(kind)) return;
+    const auto& t = s.track();
+    int on = -1;
+    if (kind == StageKind::Follow) on = t.params[sampler::Follow] != 0;
+    else if (kind == StageKind::Cloud) on = t.pads[t.last_pad % sampler_pads].cloud ? 1 : 0;
+    else if (kind == StageKind::Arp) on = t.arp ? 1 : 0;
+    else if (kind == StageKind::Chord) on = t.chord ? 1 : 0;
+    else if (kind == StageKind::NoteFx) on = note_fx_lit(t) ? 1 : 0; // an effect that does something is on
+    if (on < 0) return;
+    const auto bit = uint8_t(1u << unsigned(keys.active));
+    keys.toggles |= bit;
+    if (on) keys.lit |= bit;
+    keys.leds[size_t(keys.active)] = keys.accent;
+}
+
+// The stock profile's: the last pad's Cloud on or off, as an LED in the header (its K3 on Shift turns it).
 HeaderItem cloud_pill(const Snapshot& s) {
     bool on = s.track().pads[s.track().last_pad % sampler_pads].cloud;
     return pill(on ? Icon::Rec : Icon::Ring, "CLOUD", on ? colour_of(s) : colour::mid);
 }
-// Follow (round 2, follow A): on or off as an LED in the header, as Cloud's.
+// The stock profile's Follow (round 2, follow A): on or off as an LED in the header, as Cloud's.
 HeaderItem follow_pill(const Snapshot& s) {
     bool on = s.track().params[sampler::Follow];
     return pill(on ? Icon::Rec : Icon::Ring, "FOLLOW", on ? colour_of(s) : colour::mid);
@@ -1175,7 +1272,7 @@ HeaderItem follow_pill(const Snapshot& s) {
 bool kit_pill_shown(const Snapshot& s) {
     const auto& t = s.track();
     if (t.engine != EngineKind::Keygroup) return true;
-    auto name = pad_name(s, t.last_pad % sampler_pads, false);
+    auto name = pad_name(s, t.last_pad % sampler_pads);
     return name.isNotEmpty() && !name.equalsIgnoreCase(juce::String(t.name).trim());
 }
 
@@ -1184,9 +1281,35 @@ HeaderItem kit_pill(const Snapshot& s) {
     const auto& t = s.track();
     char label[4];
     pad_label(t.last_pad, label);
-    auto name = pad_name(s, t.last_pad % sampler_pads, false);
+    auto name = pad_name(s, t.last_pad % sampler_pads);
     if (t.engine == EngineKind::Keygroup) return pill(name.isNotEmpty() ? name_case(name) : juce::String("EMPTY"), colour_of(s)); // one sound: no pad to name
     return pill(juce::String(label) + (name.isNotEmpty() ? dot + name_case(name) : dot + "EMPTY"), colour_of(s));
+}
+
+// The page's Shift row, as soft() answers; none: the page has no Shift jobs on B1-B3.
+std::optional<SoftKeys> stage_shift_keys(const Snapshot& s, const StagePage& page, bool frozen) {
+    const auto& t = s.track();
+    if (!t.used()) return {}; // what it becomes: BACK or CANCEL alone
+    const auto c = colour_of(s);
+    std::optional<SoftKeys> keys;
+    if (frozen) { // freeze plan F2d: B3 DEEP FREEZE, the plug-ins let go; nothing on a track that is deep already
+        const bool deep = s.freeze[s.ui.track % track_count].state == FreezeState::Deep;
+        keys = SoftKeys {{"", "", deep ? "" : "DEEP FREEZE"}, -1, c};
+        if (!deep) { keys->glyphs[2] = Icon::DeepSnow; keys->tints[2] = colour::ice; }
+        if (own_marks()) return keys; // on a kit's TRIM, LAYERS and TUNE too: their own jobs wait while it is frozen
+    }
+    const bool stock_kit = stock_sample_mode() && stage_kit_page(page.kind) != PageId::Count; // the stock app's Sample mode: on every kit page
+    if ((page.kind == StageKind::Trim || stock_kit) && t.engine == EngineKind::Sampler && !instrument_pad(s)) { // the old Trim's Shift jobs on B1 and B2
+        // and STEMS on B3 (shell/stems_jobs.cpp), where the pad holds a sample; the stock app's FLATTEN (Resample Pad) there
+        const bool stems = sampler_pad(s).used();
+        keys = SoftKeys {{"LOOP LOCK", "NORMALIZE", stock_kit ? "FLATTEN" : stems ? "STEMS" : ""}, -1, c};
+        keys->toggles = 1; keys->lit = sampler_pad(s).loop_lock ? 1 : 0; keys->leds[0] = c;
+        if (stems && !stock_kit) keys->glyphs[2] = Icon::Layers;
+    }
+    if (page.kind == StageKind::Layers && t.engine == EngineKind::Sampler) keys = layers_keys(s);
+    if (page.kind == StageKind::Tune && !stock_kit && tuner_shown(s)) keys = tune_keys(s); // a kit pad, or a keygroup's one sample
+    if (!frozen && t.engine == EngineKind::Plugin && stage_plugin_page(page.kind)) keys = plugin_shift_keys(s);
+    return keys;
 }
 
 void draw(Paint& p, const Snapshot& s) {
@@ -1195,10 +1318,13 @@ void draw(Paint& p, const Snapshot& s) {
     auto c = colour_of(s);
     Header h = header_of(s);
     bool kit_sends = page.kind == StageKind::Sends && t.engine == EngineKind::Sampler; // the last pad's own sends
-    if (stage_kit_page(page.kind) != PageId::Count || page.kind == StageKind::Colour || kit_sends) {
-        if (kit_pill_shown(s)) h.left.push_back(kit_pill(s));
-        if (page.kind == StageKind::Cloud) h.left.push_back(cloud_pill(s));
-        if (page.kind == StageKind::Follow) h.left.push_back(follow_pill(s));
+    bool kit_fx = page.kind == StageKind::Fx && t.engine == EngineKind::Sampler;       // and its own chain (F4-B)
+    if (stage_kit_page(page.kind) != PageId::Count || page.kind == StageKind::Colour || kit_sends || kit_fx) {
+        // FILTER with Shift held: the pots set the kit's filter, after every pad, so the pill names the kit (F4-B).
+        if (page.kind == StageKind::Filter && s.ui.shift && stage_kit_filter(s.ui, t)) h.left.push_back(pill(Icon::Pads, "KIT", c));
+        else if (kit_pill_shown(s)) h.left.push_back(kit_pill(s));
+        if (page.kind == StageKind::Cloud && stock_pills(page.kind)) h.left.push_back(cloud_pill(s));
+        if (page.kind == StageKind::Follow && stock_pills(page.kind)) h.left.push_back(follow_pill(s));
         if (page.kind == StageKind::Layers) h.left.push_back(layers_pill(s));
     } else if (page.kind == StageKind::PluginSound && plugin_presets(s)) { // which preset of how many
         int at = plugin_preset_at(s);
@@ -1207,17 +1333,21 @@ void draw(Paint& p, const Snapshot& s) {
         const auto& panel = s.ui.plugin_panel;
         h.left.push_back(pill(panel.layout_revision&&panel.row>=2?juce::String("EDIT ")+juce::String(panel.row-1)+"/"+juce::String(std::max(1,int(panel.rows)-2)):juce::String(panel.load/10)+" %"));
     } else if (t.is_audio() && t.used()) { // freeze plan F3: the pattern in hand and its bars; red armed, filled recording
-        const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern)), bars = std::max(1u, (s.pattern.length + bar - 1) / bar);
-        juce::String name = "P" + juce::String(t.pattern + 1) + juce::String::fromUTF8(" \xc2\xb7 ") + juce::String(bars)
-                          + (bars == 1 ? " BAR" : " BARS");
+        // An empty Free one, or one a take grows now, says FREE (D13-B); one that takes the length of its sequence's, that.
+        const unsigned bar = std::max(1u, s.project.bar_ticks(s.track().pattern));
+        const unsigned shown = std::max<uint32_t>(free_shown(s.pattern, s.ui.column_ticks), 1), bars = std::max(1u, (shown + bar - 1) / bar);
+        juce::String name = juce::String(pattern_name(t.pattern)) + juce::String::fromUTF8(" \xc2\xb7 ")
+                          + (audio_take_free(s) ? juce::String("FREE") : juce::String(bars) + (bars == 1 ? " BAR" : " BARS"));
         const bool mine = s.ui.audio_rec_track == int(s.ui.track % track_count);
+        if ((mine || s.ui.rec_armed) && !s.ui.audio_rec_running && !s.ui.recording && s.pattern.audio.used())
+            name += juce::String::fromUTF8(" \xc2\xb7 REPLACES"); // armed: the take goes over the one it has (step 10)
         if (mine && s.ui.audio_rec_running) h.left.push_back(chip(Icon::Pattern, name, colour::rec));
         else if (mine || (s.ui.rec_armed && !s.ui.recording)) h.left.push_back(pill(Icon::Pattern, name, colour::rec));
         else h.left.push_back(pill(Icon::Pattern, name));
         if (source_in_use(s, t.audio.source)) h.left.push_back(pill(source_icon(t.audio.source), "IN USE", colour::amber));
         else if (s.speaker_quieted) h.left.push_back(pill(Icon::SpeakerOff, "SPEAKER OFF", colour::amber));
-        else if (page.kind == StageKind::AudioInput) h.left.push_back(pill(source_icon(t.audio.source), juce::String(audio_source_label(t.audio.source)).toUpperCase()));
-    } else if (page.kind == StageKind::Arp || page.kind == StageKind::Chord) { // on or off, as the LED on the MPC would say
+        // Input's source is K1's SOURCE card: no pill says it again.
+    } else if ((page.kind == StageKind::Arp || page.kind == StageKind::Chord) && stock_pills(page.kind)) { // the stock profile's: on or off
         bool on = page.kind == StageKind::Arp ? t.arp : t.chord;
         h.left.push_back(pill(on ? Icon::Check : Icon::None, on ? "ON" : "OFF", on ? c : colour::mid));
     }
@@ -1227,25 +1357,12 @@ void draw(Paint& p, const Snapshot& s) {
         unsigned live = (s.playing ? s.playing_patterns[s.ui.track % track_count] : t.pattern) % pattern_count;
         const unsigned t = s.ui.track % track_count;
         const bool deep = s.freeze[t].state == FreezeState::Deep;
-        h.left.push_back(chip(deep ? Icon::DeepSnow : Icon::Snow, "P" + juce::String(live + 1), colour::ice));
+        h.left.push_back(chip(deep ? Icon::DeepSnow : Icon::Snow, juce::String(pattern_name(live)), colour::ice));
     }
     h.right.push_back(tag_of(s, s.ui.track));
     auto keys = stage_keys(s);
-    if (frozen && s.ui.shift) { // freeze plan F2d: B3 DEEP FREEZE, the plug-ins let go
-        bool deep = s.freeze[s.ui.track % track_count].state == FreezeState::Deep;
-        keys = SoftKeys {{"", "", deep ? "" : "DEEP FREEZE"}, -1, c};
-        if (!deep) { keys.glyphs[2] = Icon::DeepSnow; keys.tints[2] = colour::ice; }
-    }
-    const bool stock_kit = stock_sample_mode() && stage_kit_page(page.kind) != PageId::Count; // the stock app's Sample mode: on every kit page
-    if (s.ui.shift && (page.kind == StageKind::Trim || stock_kit) && t.engine == EngineKind::Sampler && !instrument_pad(s)) // the old Trim's Shift jobs on B1 and B2
-        { // and STEMS on B3 (shell/stems_jobs.cpp), where the pad holds a sample; the stock app's FLATTEN (Resample Pad) there
-            const bool stems = sampler_pad(s).used();
-            keys = SoftKeys {{"LOOP LOCK", "NORMALIZE", stock_kit ? "FLATTEN" : stems ? "STEMS" : ""}, -1, c}; keys.toggles = 1; keys.lit = sampler_pad(s).loop_lock ? 1 : 0; keys.leds[0] = c;
-            if (stems && !stock_kit) keys.glyphs[2] = Icon::Layers;
-        }
-    if (s.ui.shift && page.kind == StageKind::Layers && t.engine == EngineKind::Sampler) keys = layers_keys(s);
-    if (s.ui.shift && page.kind == StageKind::Tune && !stock_kit && tuner_shown(s)) keys = tune_keys(s);
-    if (s.ui.shift && !frozen && t.engine == EngineKind::Plugin && stage_plugin_page(page.kind)) keys = plugin_shift_keys(s);
+    if (!frozen) page_led(keys, s, page.kind);
+    if (auto shift = stage_shift_keys(s, page, frozen)) keys = key_rows(s, std::move(keys), std::move(*shift));
     if (!t.used()) { // what it becomes: B1 BACK to the types, or CANCEL to the nearest track that is not empty
         bool any = s.ui.new_sources;
         for (const auto& other : s.project.tracks) any |= other.used();
@@ -1256,6 +1373,7 @@ void draw(Paint& p, const Snapshot& s) {
         draw_plugin_page(p, s, t.plugin, keys);
         return;
     }
+    if (page.kind == StageKind::NoteFx && draw_note_fx_over(p, s, keys, h)) return; // its sheet, its picker, an effect's full page
     frame(p, s, keys, h);
     if (!t.used()) { new_track_picture(p, s); return; }
     if (frozen) { frozen_picture(p, s); return; }
@@ -1275,6 +1393,7 @@ void draw(Paint& p, const Snapshot& s) {
     case StagePicture::Arp: arp_picture(p, s); break;
     case StagePicture::Chord: chord_picture(p, s); break;
     case StagePicture::Fx: fx_picture(p, s); break;
+    case StagePicture::NoteFx: draw_note_fx(p, s); break;
     case StagePicture::Wave: wave_picture(p, s, page); break;
     case StagePicture::Route: route_picture(p, s); break;
     case StagePicture::Program: program_picture(p, s); break;
@@ -1288,26 +1407,8 @@ void draw(Paint& p, const Snapshot& s) {
     }
 }
 
-// A PLUGIN track's rows of parameters (the panel knows how many).
-void plugin_rows(Context& c, int delta) {
-    unsigned entry = c.track().plugin;
-    if (entry >= max_plugins || c.ui.plugin_panel.entry != entry || !c.ui.plugin_panel.rows) return;
-    auto& row = c.ui.plugin_row[entry];
-    row = uint16_t(std::clamp<int>(row + delta, 0, c.ui.plugin_panel.rows - 1));
-    c.ui.plugin_panel.row = row;
-    c.plugin_panel_at = 0; // its cards again at once
-}
-
-// Minus / Plus on a plug-in's page: the first row of the page after, or of the page before.
-void plugin_page_step(Context& c, int way) {
-    unsigned entry = c.track().plugin;
-    const auto& panel = c.ui.plugin_panel;
-    if (entry >= max_plugins || panel.entry != entry || !panel.rows) return;
-    unsigned to = way > 0 ? panel.next_page : panel.prev_page;
-    plugin_rows(c, int(to) - int(panel.row));
-}
-
 void soft(Context& c, int key) {
+    if (note_fx_soft(c, key)) return; // MIDI FX: its sheet, its picker, an effect's full page
     const bool zones = stage_instrument(c.project, c.track()); // ZONES: no Trim jobs, no LAYERS
     const auto& page = stage_page_now(c.ui, c.track(), stage_skip(c.project, c.ui, c.track()));
     if (c.ui.shift && c.frozen(c.ui.track) && page.picture != StagePicture::Mix && page.picture != StagePicture::Sends
@@ -1323,8 +1424,8 @@ void soft(Context& c, int key) {
         else if (key == 2) c.open_stems_sheet(); // Shift + B3: the pad's sample into its stems
         return;
     }
-    if (c.ui.shift && page.kind == StageKind::Tune && !stock_kit && c.track().engine == EngineKind::Sampler && !zones) {
-        if (key == 0) c.tune_pad(); // Shift + B1 TUNE
+    if (c.ui.shift && page.kind == StageKind::Tune && !stock_kit && c.track().sampled() && !zones) {
+        if (key == 0) c.tune_pad(); // Shift + B1 TUNE, a keygroup's one sample too
         return;
     }
     if (c.ui.shift && page.kind == StageKind::Layers && c.track().engine == EngineKind::Sampler) {
@@ -1332,6 +1433,8 @@ void soft(Context& c, int key) {
         if (key == 1) c.layer_clear(); // Shift + B2
         return;
     }
+    // B1 BACK on a module's own page below its top (a menu, a list, its picker): up a level of it, never out of PANEL.
+    if (key == 0 && !c.ui.shift && page.kind == StageKind::PluginScreen && c.plugin_screen_up()) return;
     c.stage_tick(UINT32_MAX); // a sound still waiting to load lands first
     if (c.ui.shift && c.track().engine == EngineKind::Plugin && stage_plugin_page(page.kind)) { // the plug-in's own jobs
         const auto& t = c.track();
@@ -1354,6 +1457,7 @@ void soft(Context& c, int key) {
 }
 
 void wheel(Context& c, int delta) {
+    if (note_fx_wheel(c, delta)) return;
     const auto& page = stage_page_now(c.ui, c.track(), stage_skip(c.project, c.ui, c.track()));
     auto cards = page_bindings(c.project, c.ui, c.pattern(), false);
     if (page.kind == StageKind::Preset) { // the sounds, one a detent
@@ -1362,7 +1466,7 @@ void wheel(Context& c, int delta) {
     }
     if (page.kind == StageKind::PluginSound) { c.plugin_preset_turn(delta); return; } // its presets (none: nothing)
     if (page.kind == StageKind::PluginEdit || page.kind == StageKind::PluginScreen) { // its own screen's wheel, else its rows
-        if (!c.plugin_screen_input(ScreenKey::Wheel, delta)) plugin_rows(c, delta);
+        if (!c.plugin_screen_input(ScreenKey::Wheel, delta)) step_plugin_rows(c, c.track().plugin, delta);
         return;
     }
     int n = stage_focus(c.ui, c.track());
@@ -1408,19 +1512,13 @@ void push(Context& c) {
     }
     if (page.kind == StageKind::PluginScreen && c.plugin_screen_input(ScreenKey::Push, 1)) return; // its own screen's
     if (page.kind == StageKind::Preset) { c.stage_tick(UINT32_MAX); c.open(PageId::Sounds); return; }
-    if (page.kind == StageKind::Fx) { // the chain's effects, then its open slot (the plus), where Push adds one
-        auto& slot = c.ui.fx_cursor[UiState::cursor_of(c.ui.track)];
-        const unsigned count = t.fx.count(), open = count < t.fx.size ? 1u : 0u;
-        if (open && slot >= count) { // the plus, or an empty chain: the picker on the track's chain, to add after the last
-            c.ui.fx_loop = -1;
-            c.open(PageId::Rack);
-            c.ui.fx_cursor[UiState::cursor_of(c.ui.track)] = uint8_t(count);
-            c.ui.picker_open = true; c.ui.picker_items = false; c.ui.picker_replaces = false;
-            return;
-        }
-        slot = uint8_t((slot + 1) % (count + open));
+    if (page.kind == StageKind::Fx) { // as the mixer's FX block ((b) step 6): the effect in hand to edit on its FX page;
+        // the plus (an empty chain's too) the picker on that chain (a kit pad's: PadFx), back here once one is in
+        const unsigned chain = stage_fx_chain(t, c.ui.track);
+        c.open_stage_chain(c.ui.fx_cursor[UiState::cursor_of(chain)] >= c.project.chain(chain).count());
         return;
     }
+    if (page.kind == StageKind::NoteFx) { note_fx_push(c); return; }
     if (page.kind == StageKind::PluginSound) { // the whole list (PRESETS; B1 there comes back)
         c.stage_tick(UINT32_MAX);
         if (t.plugin < max_plugins && c.ui.plugin_panel.entry == t.plugin && c.ui.plugin_panel.programs) c.open_plugin_presets(t.plugin);
@@ -1444,7 +1542,13 @@ void nudge(Context& c, int way) {
     if (stock_controls()) { wheel(c, way); return; } // the stock app: − / + step the selected value, as the wheel
     const auto kind = stage_page_now(c.ui, c.track(), stage_skip(c.project, c.ui, c.track())).kind;
     if (kind == StageKind::PluginEdit || kind == StageKind::PluginScreen) { // its own screen's, else its pages
-        if (!c.plugin_screen_input(ScreenKey::Step, way)) plugin_page_step(c, way);
+        if (!c.plugin_screen_input(ScreenKey::Step, way)) step_plugin_page(c, c.track().plugin, way);
+        return;
+    }
+    if (kind == StageKind::NoteFx && c.track().used()) { note_fx_nudge(c, way); return; }
+    if (kind == StageKind::Fx && c.track().used()) { // the effect before or after, the plus after the last (as the mixer's FX block)
+        const unsigned chain = stage_fx_chain(c.track(), c.ui.track);
+        fx_door_step(c.ui, c.project.chain(chain), chain, way);
         return;
     }
     if (c.track().engine == EngineKind::Sampler) sampler_bank(c, way);
@@ -1457,12 +1561,20 @@ void nudge(Context& c, int way) {
 void kit_page(Paint& p, const Snapshot& s, StageKind kind, int row) {
     Header h = header_of(s);
     if (kit_pill_shown(s)) h.left.push_back(kit_pill(s));
-    if (kind == StageKind::Cloud) h.left.push_back(cloud_pill(s));
-    if (kind == StageKind::Follow) h.left.push_back(follow_pill(s));
+    if (kind == StageKind::Cloud && stock_pills(kind)) h.left.push_back(cloud_pill(s));
+    if (kind == StageKind::Follow && stock_pills(kind)) h.left.push_back(follow_pill(s));
     if (kind == StageKind::Layers) h.left.push_back(layers_pill(s));
     h.right.push_back(tag_of(s, s.ui.track));
-    frame(p, s, s.ui.shift && kind == StageKind::Layers ? layers_keys(s)
-                : s.ui.shift && kind == StageKind::Tune && tuner_shown(s) ? tune_keys(s) : sampler_keys(s.ui.page, colour_of(s)), h);
+    auto keys = sampler_keys(s.ui.page, colour_of(s));
+    page_led(keys, s, kind);
+    if (kind == StageKind::Layers) {
+        auto shift = layers_keys(s);
+        if (own_marks()) { shift.labels[2] = keys.labels[2]; shift.dots[2] = keys.dots[2]; shift.dot_at[2] = keys.dot_at[2]; } // B3 steps its pages with Shift held too
+        keys = key_rows(s, std::move(keys), std::move(shift));
+    } else if (kind == StageKind::Tune && tuner_shown(s)) {
+        keys = key_rows(s, std::move(keys), tune_keys(s));
+    }
+    frame(p, s, keys, h);
     StagePage page {"", kind, StagePicture::Wave};
     wave_picture(p, s, page);
     if (row >= 0) page_dots(p, zone::width - zone::pad - 64, bottom - 9, 2, row, colour_of(s), true); // beside the length
@@ -1471,7 +1583,7 @@ void kit_page(Paint& p, const Snapshot& s, StageKind kind, int row) {
 // Stage's B1-B3 for the selected track, as Sample held's pads (Pads, Keys) name them: where each opens Stage.
 ui::SoftKeys sound_keys(const Snapshot& s) {
     auto keys = stage_keys(s);
-    if (s.ui.page != PageId::Stage) keys.active = -1; // not on Stage: none lit
+    if (s.ui.page != PageId::Stage) { keys.active = -1; keys.dot_at.fill(no_dot); } // not on Stage: none lit
     if (!s.track().used()) keys = ui::SoftKeys {{"", "", ""}, -1, colour_of(s)};
     return keys;
 }

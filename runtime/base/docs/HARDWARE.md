@@ -231,6 +231,10 @@ exact discovered port is currently available; use the actual address from
 your inventory. `surface` reports the last raw message, note, pressure and CC
 state. Measured button, knob, wheel and fader names are in `src/surface/controls.h`.
 
+`gamepad [press|hold|release] KEY` and `gamepad stick left|right X Y` hand
+the app a game controller's key or stick as if by hand (`App::gamepad()`,
+`src/surface/gamepad.h`), on any device; the MPC has no controller of its own.
+
 `surface-sync` asks the surface for the current main volume, K1–K3 and
 fader positions. `surface-log [SEQUENCE]` returns up to 256 retained surface packets newer
 than the sequence, oldest first, with receipt timestamps and a `next` cursor;

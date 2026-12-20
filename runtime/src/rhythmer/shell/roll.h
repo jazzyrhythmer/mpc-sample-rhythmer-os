@@ -110,6 +110,30 @@ bool roll_marks_move(Pattern& pattern, UiState& ui, int way);
 // The marked notes `way` rows up (down), hopping over notes in their way; false when one would leave the rows
 // (0..max_key, or with a lane -48..48 semitones). The cursor's pitch goes with them.
 bool roll_marks_pitch(Pattern& pattern, UiState& ui, int way, int lane, int max_key, int hop = 1); // hop 12: by octaves
+// Shift + K1 NUDGE with notes marked: the marked notes `ticks` later (earlier), all or none; false when one would
+// leave the pattern or land on a note of its key and pitch. The cursor goes with them.
+bool roll_marks_shift(Pattern& pattern, UiState& ui, int64_t ticks);
+// The marked note NUDGE reads: the note in focus when it is marked, else the first marked; -1 with none marked.
+int roll_marks_lead(const Pattern& pattern, const UiState& ui, int lane = -1);
+// Pads held, then Shift (issue 110): the notes of `keys` (the held pads' keys) in track `ui.track`'s pattern
+// `pattern_index` marked, added to the marks there; when they are all marked already, unmarked. `slice` (n + 1, 0
+// none) with one key: that chopped slice's notes first, then (all of them marked) every note of the key, then none.
+// Marks of another pattern are dropped first; at most roll_marks_max stay.
+struct RollPadMarks {
+    unsigned notes = 0; // the notes acted on
+    bool on = false;    // marked (else unmarked)
+    bool slice = false; // a slice's notes only
+    bool full = false;  // some not marked: roll_marks_max reached
+};
+// SELECT's Push: the note in focus marked, or unmarked when it is; 1 marked, -1 unmarked, 0 none there (or
+// roll_marks_max reached). Marks of another pattern are dropped first.
+int roll_toggle_mark(const Pattern& pattern, UiState& ui, unsigned pattern_index, int lane = -1);
+// A Shift tap on Roll at `now` (ms): in SELECT it leaves SELECT (the marks stay); a second tap within
+// roll_double_tap_ms turns SELECT on with the marks the first tap cleared; else it clears the marks.
+constexpr uint32_t roll_double_tap_ms = 400;
+enum class RollShiftTap { None, Cleared, SelectOn, SelectOff };
+RollShiftTap roll_shift_tap(UiState& ui, unsigned pattern_index, uint32_t now);
+RollPadMarks roll_mark_keys(const Pattern& pattern, UiState& ui, unsigned pattern_index, const std::vector<int>& keys, unsigned slice = 0);
 // The marked notes out of the pattern, in order; and the marks onto a list of notes (their new place).
 std::vector<Event> roll_take_marked(Pattern& pattern, const UiState& ui);
 void roll_remark(UiState& ui, const std::vector<Event>& events);
@@ -130,7 +154,11 @@ void roll_pitch(const Pattern& pattern, UiState& ui, int way, int lane = -1);
 // Where a tick sits as the MPC counts it: bar.beat.step of Q within the beat ("2.2.3"), 1-based.
 std::string roll_position(uint32_t tick, unsigned bar_ticks, unsigned beat_ticks, unsigned q);
 
-// A pad: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
+// A pad or a MIDI key played on Roll, heard already: with Seq Record armed (UiState::rec_armed) it writes (roll_write);
+// else, stopped or playing, only the cursor goes to its row, onto the note there if one starts on the cursor's tick.
+// The first on an empty place since Roll opened says "Arm to write".
+void roll_play(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
+// The write itself: `key` at the cursor's tick, NEW NOTE long, or the note there focused if it is already written. With 16 Levels on a
 // kit (roll_lane), the levels pad's key at `pitch` semitones, with the level's cutoff (-1 the pad's own).
 void roll_write(Context& c, int key, uint8_t velocity, int pitch = 0, int cutoff = -1);
 // Erase tapped alone, Delete on the sheet: the marked notes go, else the note in focus (one undo); false when none.
@@ -143,6 +171,11 @@ bool roll_selection_wheel(Context& c, int way);
 // The wheel's pace on Roll (wheel_gain): 1 turned slowly, up to 64 turned fast.
 unsigned roll_wheel_gain(Context& c, int way);
 void roll_shift_up(Context& c);
+// Shift pressed with pads held on Roll (issue 110): their notes marked (or unmarked; a chopped pad: the slice in focus
+// first, roll_mark_keys), and a note the held pad's press just wrote taken back out. False when it is not that.
+bool roll_shift_down(Context& c);
+// SELECT's Push: the note in focus marked or unmarked; false when SELECT is off (Push's own job).
+bool roll_pick(Context& c);
 bool roll_selection_mute(Context& c);
 bool roll_selection_repeat(Context& c);
 // Settings > SEQ > Note preview: the marked notes in the cursor's step heard once (none there: the first marked);

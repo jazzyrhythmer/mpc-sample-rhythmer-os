@@ -22,6 +22,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -55,7 +56,8 @@ struct SampleFile {
     bool folder = false;
     bool bank = false;      // a kit bank file (".mldb", model/project_file.h), listed with the WAV files
     bool instrument = false; // a multisampled instrument (".sfz", ".xpm", ".exs"), loaded onto a pad as a WAV file is
-    bool kit = false;        // an MPC drum program (".xpm", ".xty", an MPC 3 kit's ".xtd"): Push loads it onto the track as Load Kit does
+    bool kit = false;        // an MPC drum program (".xpm", ".xty", an MPC 3 kit's ".xtd"): Push loads it onto the track as Load Kit does;
+                            // with `bank` too, an Ableton Drum Rack preset: Push loads it as a bank
     bool expansion = false;  // an MPC expansion (".xpn"): Push installs it onto the card
     bool presets = false;    // a SoundFont (".sf2", roadmap P3): listed as a folder, its presets inside it
     bool midi = false;       // a Standard MIDI File (".mid", roadmap P4): Push lays its notes on the track's pattern
@@ -173,7 +175,8 @@ public:
     // name; done() tells how it went); a bank file to read, whose bytes take_bank() hands back.
     void write_bank(const std::string& name, std::vector<uint8_t> bytes);
     void read_bank(const std::string& path);
-    struct BankBytes { std::string path, error; std::vector<uint8_t> bytes; };
+    // `rack`: an Ableton Drum Rack preset, its 16 pads as a bank file's; `missing`: its pads whose sample was not found.
+    struct BankBytes { std::string path, error; std::vector<uint8_t> bytes; bool rack = false; unsigned missing = 0; };
     bool take_bank(BankBytes& out);
     // MIDI thread: a file or a folder to delete from the card: a folder with all in it, an MPC 3 track, program or
     // project with the data folder that is its own ("<name>_[TrackData]"). done() tells how it went, and the folder
@@ -198,6 +201,7 @@ public:
 
     // Service thread, every few milliseconds: files, loads, finished takes, recalls and renders.
     void service(Hardware& hardware);
+    void service(const Platform& platform); // the same; a product's self-checks have no other hardware
 
     // MIDI thread (parity phase 6, shell/sample_capture.cpp). Audio Recall:
     // the ring's last stretch (cut as `options` say) into slot `slot`, as
@@ -237,7 +241,7 @@ public:
     // drums, bass, music and vocals, as Samples/Stems/<name> DRUMS.wav, <name> BASS.wav, <name> MUSIC.wav and
     // <name> VOCALS.wav (the same free <name> for the four). take_stems() hands back the files written, or why
     // there are none ("stopped": it was called off). One job at a time; stop_stems() and stems_progress() from any thread.
-    struct StemsRequest { uint16_t source = 0; char name[24] {}; bool best = false; };
+    struct StemsRequest { uint16_t source = 0; char name[24] {}; bool best = false; StemsMake make = StemsMake::Four; };
     bool separate(const StemsRequest& job) { bool expected=false;if(!stems_inflight.compare_exchange_strong(expected,true))return false;stems_cancel_requested.store(false);if(stems_wanted.push(job))return true;stems_inflight.store(false);return false; }
     void stop_stems() { stems_cancel_requested.store(true);separator.cancel(); }
     StemsProgress stems_progress() const { return separator.progress(); }
@@ -253,7 +257,23 @@ public:
     // <dir>/Loop N.wav for the loops in `mask` (the others' files go), or read back into the Looper.
     struct LoopCommit { uint16_t slot = 0; uint8_t loop = 0; };
     bool commit_loop(const LoopCommit& job) { return commits.push(job); }
-    struct LoopFiles { bool save = true; std::string dir; uint8_t mask = 0; std::array<LoopTrack, loop_tracks> loops {}; };
+    // D13-A, COMMIT into an audio track's pattern: a commit to `copy_slot` copies the loop's frames (at the loop's own
+    // rate) for the MIDI thread, which takes them with loop_copied() and has them written as a take. `error`: none.
+    static constexpr uint16_t copy_slot = 0xffff;
+    struct LoopCopy { uint8_t loop = 0; unsigned rate = 44100; std::vector<float> left, right; std::string error; };
+    bool loop_copied(LoopCopy& out) {
+        std::lock_guard<std::mutex> held(loop_lock);
+        if (loop_copies.empty()) return false;
+        out = std::move(loop_copies.front());
+        loop_copies.pop_front();
+        return true;
+    }
+    struct LoopFiles {
+        bool save = true;
+        std::function<std::string()> dir; // service thread, each pass: the folder now (its project may be renamed meanwhile)
+        uint8_t mask = 0;
+        std::array<LoopTrack, loop_tracks> loops {};
+    };
     void loop_files(LoopFiles job);
     bool loops_busy() const;
     unsigned loop_save_errors() const {return loop_save_failures.load();} // loop files still being written (leaving waits)
@@ -297,6 +317,19 @@ public:
     // MIDI thread: `frame` of slot `n` pulled onto the nearest zero crossing (shell/chop.h's
     // Zero Snap); the frame itself when the slot is not loaded. Reads the audio under the lock.
     uint32_t zero_crossing(unsigned n, uint32_t frame) const;
+    // MIDI thread: the note of a part of slot `n` (44.1 kHz frames, `to` 0 its end), found on a pool thread, one at a
+    // time: false while one is on its way. part_note() gives it once; its root is root_unread when the slot held no
+    // sound to read.
+    struct PartFound { uint16_t slot = 0; uint32_t from = 0, to = 0; std::string path; int8_t root = root_unread, cents = cents_unread; };
+    bool find_part_note(unsigned n, uint32_t from, uint32_t to);
+    bool part_note(PartFound& out);
+    // MIDI thread: the tail a Quantum pad on slot `n` holds (engine/quantum_find.h) in the region `from` to `to`
+    // (44.1 kHz frames, 0 its end; the last tail_seconds of a longer one), found the same way, one at a time.
+    // pad_tail() gives it once: Unknown when the slot held no sound to read.
+    static constexpr unsigned tail_seconds = 20;
+    struct TailFound { QuantumLoop tail {}; std::string path; };
+    bool find_pad_tail(unsigned n, uint32_t from, uint32_t to);
+    bool pad_tail(TailFound& out);
     // The same going one way (the wheel's fine edit, shell/fine_edit.cpp): the first crossing at or past `frame`.
     uint32_t zero_crossing_toward(unsigned n, uint32_t frame, int way) const;
     // Trim and Chop zoomed in (shell/zoom_view.h): slot `n`'s peaks between two frames in `columns` columns
@@ -319,6 +352,14 @@ public:
 
 private:
     std::array<std::atomic<int8_t>, sample_slots> break_prepared {};
+    enum class PartSearch : uint8_t { Idle, Running, Done };
+    std::atomic<PartSearch> part_search {PartSearch::Idle};
+    PartFound part_found; // the pool thread's while Running, the MIDI thread's else
+    std::atomic<PartSearch> tail_search {PartSearch::Idle};
+    TailFound tail_found; // as part_found
+    // The frames `from` to `to` (44.1 kHz ones) of slot `n` read for a search, on a pool thread; `first` the first's
+    // place among the sample's own. No frames when the slot holds no sound to read, or the card failed.
+    SampleData part_of(unsigned n, uint32_t from, uint32_t to, uint32_t& first, std::string& path);
     struct Request { uint16_t slot = 0; char path[sizeof(SampleRef::path)] {}; bool find_note = true; };
     void scan();
     void make(const SampleJob& job);
@@ -473,6 +514,7 @@ private:
     struct Waiting { bool on = false; LoopCommit job; unsigned passes = 0; };
     Waiting committing;
     mutable std::mutex loop_lock;
+    std::deque<LoopCopy> loop_copies; // D13-A: copied for the MIDI thread (under loop_lock)
     std::vector<LoopFiles> loop_jobs;
     LoopFiles loop_job;
     bool loop_job_on = false;

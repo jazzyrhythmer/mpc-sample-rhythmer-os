@@ -30,6 +30,8 @@ public:
 private:
     struct State;std::unique_ptr<State> state;
     bool transport_playing=false;
+    int pending_source=-1;
+    unsigned grid_tick=0;
     std::array<uint8_t,16> live_order{},live_velocity{};unsigned live_count=0;
     uint16_t one_shots_=0;
     unsigned bars_=0,bank_=0;std::atomic<unsigned> source_{0};

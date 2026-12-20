@@ -5,9 +5,11 @@
 // hand their screen over in their own format's way. screenDraw(), screenInput() and screenControls() run only while
 // no other non-audio call into the plug-in does: false, and nothing done, while one does (try again a tick later).
 #pragma once
+#include "rhythmer/plugin/plugin_screen.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 struct sample_screen_frame;
 struct sample_screen_input;
@@ -44,11 +46,43 @@ public:
     // The printed buttons its page takes now, as it last told (SAMPLE_SCREEN_KEY_ bits; any thread). 0: none, as
     // for a plug-in that never tells (melodee.screen-host/1, the 32-bit bridge).
     virtual uint32_t screenKeys() const { return 0; }
+    // The picture it draws in `area` (SAMPLE_SCREEN_PAGE, _STRIP), at most picture_width x picture_rows_most. The
+    // rack passes the view's size in (picture_width x ScreenView::rows, the app's) and keeps it by default; a device's
+    // own kind may draw its device's size (a Schwung module: 128 x 64).
+    virtual void screenSize(uint32_t area, uint32_t& width, uint32_t& height) const { (void)area; (void)width; (void)height; }
+    // An input as the shell hands it (plugin/plugin_screen.h). By default the kinds sample_screen.h has, through
+    // screenInput(); Back and Knob, which no plug-in of those formats takes, unused. A source of the app's own
+    // (a device's kind) may take them all here.
+    virtual bool screenEvent(const ScreenInput& input, bool& used);
+    // Its page went out by itself since the last call (Back handed to it at its top, noticed on a later frame): the
+    // shell leaves it, as for a Back unused. Asked after each input and each draw.
+    virtual bool screenLeft() { return false; }
+    // Its page's own lights now (ScreenLights; any thread): false, none at all (Rhythmer lights everything).
+    virtual bool screenLights(ScreenLights&) const { return false; }
+    // Its page's words for a screen reader, the latest (any thread): a number that changes with each, 0 none yet.
+    virtual uint32_t screenSaid(std::string&) const { return 0; }
+    // What its page asked of the host since the last call (ScreenAction), one at a time; false: nothing. Asked after
+    // each input and each draw, on the rack's screen thread.
+    virtual bool screenAction(ScreenAction&) { return false; }
     // Issue 99: the pads' colours it set last (pad 1 first, 0xRRGGBB, 0 dark); false while it leaves them to Rhythmer.
     virtual bool screenPads(std::array<uint32_t, 16>&) const { return false; }
+    // Its page's knobs three at a time (ScreenKnobs), as it last told (any thread); false: its page has no more than
+    // K1-K3, as screenControls() names them.
+    virtual bool screenKnobs(ScreenKnobs&) const { return false; }
+    // The answer to a name its page asked for (ScreenAction::Kind::Name): the text typed, or cancelled. The rack's
+    // screen thread; false, nothing done, while another call holds it (handed again a tick later).
+    virtual bool screenText(const std::string& text, bool cancelled) { (void)text; (void)cancelled; return true; }
     // Its next block should run although the rack let it sleep (plugin/idle_gate.h): it asked to be run (a screen
     // input its audio side takes; CLAP's request_process), or a value waits for it. Any thread.
     virtual bool wantsProcess() const = 0;
 };
 
 } // namespace rhythmer
+
+#include <sample_screen.h>
+
+inline bool rhythmer::ScreenSource::screenEvent(const ScreenInput& input, bool& used) {
+    if (uint32_t(input.key) > SAMPLE_SCREEN_ERASE) { used = false; return true; }
+    sample_screen_input_t raw {uint32_t(input.key), input.value, input.shift ? 1u : 0u};
+    return screenInput(raw, used);
+}

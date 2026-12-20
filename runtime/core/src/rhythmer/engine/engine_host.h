@@ -3,7 +3,9 @@
 #pragma once
 #include "rhythmer/engine/spsc_queue.h"
 #include "rhythmer/engine/arp.h"
+#include "rhythmer/engine/click_sounds.h"
 #include "rhythmer/engine/channel_strip.h"
+#include "rhythmer/engine/note_fx.h"
 #include "rhythmer/engine/note_repeat.h"
 #include "rhythmer/engine/command.h"
 #include "rhythmer/engine/compensation.h"
@@ -94,11 +96,6 @@ struct TrackPack {
     PlayPatterns patterns {};
 };
 
-// A sequenced note's own sound (step SOUND and PLAY): the sample slot it plays in place of its pad's (-1 the pad's),
-// the way it plays (StepPlay: Forward or Reverse, Random already turned into one of them) and the slice a SLICE RND
-// takes (a draw, modulo the chop's slices).
-struct StepSound { int32_t sample = -1; uint8_t play = 0; uint16_t pick = 0; bool own() const { return sample < 0 && !play; } };
-
 class EngineHost {
 public:
     EngineHost();
@@ -122,11 +119,32 @@ public:
         lost.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
+    // Audio thread, before render() (a device whose pads come in its own audio cycle: Ableton Move): a pad's note
+    // played at the start of the block about to render, so it sounds in the cycle that read it, a block ahead of
+    // the MIDI thread. The NoteOn the MIDI thread then sends for the same press (the same track and key, as the
+    // shell plays it, records and lights it) is dropped when it comes. Only a plain note: what a pad does past that
+    // (16 Levels, a chord, the arp, Note Repeat) stays the MIDI thread's. False when hand_slots wait already.
+    bool hand_note(unsigned track, uint16_t key, int16_t velocity);
+    // The input before its effects, in mono, while `on`: for a thread that finds its notes as they sound (LIVE).
+    struct LiveTap {
+        static constexpr unsigned size = 16384;
+        std::atomic<bool> on {false};
+        std::atomic<uint64_t> written {0};
+        std::atomic<float> rate {48000};
+        float ring[size] {};
+    } live_tap;
+    static constexpr unsigned hand_slots = 16;
+    // Any thread: notes handed so, and the MIDI thread's NoteOns dropped for them (status, the tests).
+    uint32_t notes_handed() const { return handed_total.load(std::memory_order_relaxed); }
+    uint32_t handed_matched() const { return handed_dropped.load(std::memory_order_relaxed); }
     // MIDI thread: a note played at `ns` (CLOCK_MONOTONIC, the pad's or the MIDI message's receive stamp). It plays
     // a block after the frame being rendered then, at that frame (Command::timed), so two hits keep their spacing
     // to the frame instead of moving to block starts. Untimed (the next block's start) while the clock is unknown.
     bool send_at(Command command, uint64_t ns) {
-        if (ns && clock.known()) { command.timed = true; command.at = uint32_t(clock.frame_at(int64_t(ns)) + block); }
+        if (ns && clock.known()) {
+            if (ns != timed_ns) { timed_ns = ns; timed_frame = uint32_t(clock.frame_at(int64_t(ns)) + block); }
+            command.timed = true; command.at = timed_frame; // one press's notes (a chord) on one frame, though the clock moves between them
+        }
         return send(command);
     }
     // Any thread: where `track` was in its pattern when a hit at `ns` was heard (its stamp less the output latency),
@@ -177,6 +195,15 @@ public:
     // track cut wherever any track has a tick or a note and the workers called for each run, then for the chains.
     void set_one_dispatch(bool on) { whole_blocks.store(on, std::memory_order_relaxed); }
     bool one_dispatch() const { return whole_blocks.load(std::memory_order_relaxed); }
+    // Track `t`'s notes go through its MIDI FX (engine/note_fx.h): the chain changes something, its engine takes one,
+    // and a block is one dispatch (the old way its engines have played before the chain could run).
+    bool note_fx_on(unsigned t) const;
+    // Its chain works on MIDI time, that many frames before the block's: the part of a MIDI track's negative DELAY the
+    // output's latency covers less a block (0: no negative DELAY), so a clip's note goes out when it would without a
+    // chain and the MIDI thread has it a block before. Down to a block below 0: the window is then after the block's.
+    int64_t note_fx_back(unsigned t) const;
+    // From the next block: every track plays as if it had no MIDI FX (the auto sampler: the key it asks for).
+    void leave_out_note_fx(bool out) { note_fx_out = out; }
     // Tests: one dispatch, but each track's engine cut wherever the old way cut every track, so the two sound the same
     // to the sample (engines step their modulation from the start of each render call).
     void set_split_cuts(bool on) { split_cuts = on; }
@@ -255,8 +282,8 @@ public:
     // at the jacks, so this mix leaves it out wherever it would play it (a MIDI track's AUDIO input with MONITOR on,
     // Input Config's Monitor, a loop on it); usb_heard() says, after each block, whether one of those wanted it, and
     // usb_gain_left() / right() at what level each side, before main volume: what those would have given it before
-    // their effects (a MIDI track's AUDIO LEVEL, level and pan; Monitor's input gain at a centred pan; a loop's level
-    // and pan), added up.
+    // their effects (a MIDI track's AUDIO LEVEL, level and pan; Monitor's input gain at a centred pan, or at its audio
+    // track's level and pan; a loop's level and pan), added up.
     void set_usb_direct(bool on) { usb_direct.store(on, std::memory_order_relaxed); }
     // USB out: render()'s `stems` rows hold the submixes instead of the tracks: submix n's left in row 2n, its right
     // in row 2n + 1, as it joins the master (the same as a render's submix stems).
@@ -287,9 +314,17 @@ public:
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
+    // The tracks with a launch waiting for its bar as of the last block (a bit each), the pattern playing launched again too (issue 195).
+    uint32_t launches_waiting() const { return launch_waits_now.load(std::memory_order_relaxed); }
     // Issue 40: the tracks whose mute or solo waits for its step (Rec quantize's Q, a bit each), and a kit track's
     // pads whose mute waits (a bit each, 64 to a word).
     uint32_t mutes_waiting() const { return mute_waits_now.load(std::memory_order_relaxed); }
+    // Issue 179: track `track`'s mute where its Motion lane put it (1 muted, 0 not), -1 as set: no point of it passed
+    // since the clip's start, or set by hand since.
+    int track_mute_moved(unsigned track) const {
+        const uint32_t now = track_mutes_now.load(std::memory_order_relaxed) >> (track % track_count);
+        return now >> 16 & 1 ? int(now & 1) : -1;
+    }
     uint64_t pad_mutes_waiting(unsigned track, unsigned word) const {
         return pad_waits_now[track % track_count][word % pad_wait_words].load(std::memory_order_relaxed);
     }
@@ -479,11 +514,13 @@ private:
     const bool is_lean = false;
     EffectClock own_clock;                // a print host's
     EffectClock* fx_clock = &effect_clock; // the clock its effects hear: the live one, or own_clock
-    struct PendingOff { int32_t key = -1; int32_t samples = 0; }; // a pad's key, with an instrument's semitones over it
+    // key: a pad's, with an instrument's semitones over it. id: of a note in the track's MIDI FX (0 none), and whether it
+    // sounds; made: Slot::notes_made as it was owed, which a slide, its id the same, gets anew.
+    struct PendingOff { int32_t key = -1; int32_t samples = 0; uint32_t id = 0; bool sound = true; uint32_t made = 0; };
     struct PendingOn { int32_t key = -1; int16_t velocity = 0; int32_t from = -1; int32_t samples = 0, length = 0; }; // an arp note swung late
     // A ratchet's hit still to come (roadmap P1): `samples` frames on it plays `key` (as the engine plays it; a kit
     // pad's semitones over it) and `midi` out, for `length` frames.
-    struct PendingHit { int32_t key = -1; int16_t midi = -1; uint8_t velocity = 0; bool accent = false, sound = true; int32_t samples = 0, length = 0, shift = 0; StepSound step; };
+    struct PendingHit { int32_t key = -1; int16_t midi = -1; uint8_t velocity = 0; bool accent = false, sound = true; int32_t samples = 0, length = 0, shift = 0; StepSound step; uint32_t place = 0; }; // place: for MIDI FX (NoteEvent::place)
     // Roadmap P2, one dispatch a block: a call to a track's engine the sequencing pass made past the block's first
     // frame, kept for the track's job to make at that frame (play_calls()).
     struct EngineCall {
@@ -502,7 +539,9 @@ private:
         // next_hit(), arp_live()): first and side by side. A slot is over 100 kB (the sampler most of it), so these
         // apart would be ten lines far apart in each slot for a block on a cold cache to wait for, not a few.
         EngineKind kind = EngineKind::None;
+        bool fx_notes = false; // its notes go through its MIDI FX (note_fx, below), as note_fx_on() had it at the block's start
         bool mute = false, solo = false;
+        bool mute_own = false, mute_moved = false; // issue 179: the mute as set, and whether Motion moved it since
         // A solo counts only on a track that plays something (Track::used(), as the pad lights have it): an empty
         // track kept soloed would silence every other track with nothing to show why.
         bool soloing() const { return solo && kind != EngineKind::None; }
@@ -542,9 +581,11 @@ private:
         // bar line launch_at says (Command::Pattern with a value below 0).
         bool off = false, off_queued = false;
         std::array<PendingOff, 32> offs {};
+        uint32_t notes_made = 0; // notes in the MIDI FX an end was owed to or a pad held so far (PendingOff::made, PadHand::made)
         // A note with Slide or Tie, held into the next note of its pattern, which takes it over (key: as the
         // engine plays it; midi: as it went out). Its off, a sixteenth past that note, lets it go if none comes.
-        struct Held { int16_t key = -1, midi = -1; bool glide = false; } held;
+        // id: a note in the track's MIDI FX (0 none), and whether it sounds or goes out by MIDI alone.
+        struct Held { int16_t key = -1, midi = -1; bool glide = false; uint32_t id = 0; bool sound = true; } held;
         std::array<int16_t, max_params> base {}; // the track's own values; motion only borrows them
         std::array<std::array<int16_t, effect_params>, max_slots> fx_base {}; // and its effects'
         bool fx_moved = false;
@@ -612,6 +653,10 @@ private:
         uint8_t ahead_pattern = 255, ahead_queued = 255;
         uint32_t loop_from = 0, loop_ticks = 0; // an editor's loop (Command::EditLoop): only these ticks play; as written (edit_loop())
         uint8_t follow_do = 0;
+        // Return (issue 156): what the track did before its pattern (a pattern, follow_silence or follow_nothing), and
+        // whether the pattern it is on has played (one only picked while stopped is not gone back to).
+        uint8_t before = follow_nothing;
+        bool heard = false;
         uint32_t follow_at = 0;
         // Freeze plan F2b: the track's prints (none: it plays live), and ones unfrozen whose voices still fade; the
         // voices (`print`, at the top); whether the print plays the pattern now (its notes then sequence nothing on
@@ -632,11 +677,41 @@ private:
         AudioPack* audio_pack = nullptr;
         AudioPack* audio_leaving = nullptr;
         uint32_t audio_last = UINT32_MAX;
+        // MIDI FX (engine/note_fx.h), on the heap (140 kB a track, and tests keep hosts on the stack): the chain, and
+        // the block's notes on their way into it. Each note by hand is known by its key: its id in the chain, or
+        // (hand_down) one begun without the chain; a key in hand_ended was let go for it (a Stop, its chain gone): its
+        // release does nothing. On a kit, whose pad may sound at several pitches, it is known by pad and pitch instead
+        // (pad_voice()), and the release of one that is not there goes straight to the sampler.
+        std::unique_ptr<NoteChain> note_fx = std::make_unique<NoteChain>();
+        std::unique_ptr<NoteList> notes = std::make_unique<NoteList>();
+        std::array<uint32_t, 128> hand_ids {};
+        struct PadHand { int voice = 0; uint32_t id = 0, made = 0; }; // id 0: free; made: notes_made as it was pressed
+        std::array<PadHand, 64> pad_hands {};
+        int32_t fx_back = 0;    // the chain's window starts that many frames before the block (note_fx_back()), as of this block
+        int32_t print_from = 0; // the print plays (print_on) from that frame of the window on
+        bool print_none = false, was_frozen = false; // no print fits what plays (print_tick()): live; and whether the last block was all a print's, for its plug-ins
+        // Its notes by MIDI: when each key's last event goes out (note_at()), by the sequencer [0] and by hand [1]. And
+        // after a clip's program (clip_program()), that and what came after it, until the notes before it are out; from
+        // frame program_at on (UINT64_MAX: none waits).
+        struct NoteOut {
+            std::array<std::array<int64_t, 128>, 2> due {};
+            std::array<MidiOutEvent, 64> waiting {};
+            unsigned count = 0;
+        };
+        std::unique_ptr<NoteOut> note_out = std::make_unique<NoteOut>();
+        uint64_t program_at = UINT64_MAX;
+        // By MIDI the key a slide leaves goes on over the next (midi_offs holds its off): the first such off's frame at
+        // the earliest, and where a launch or a stop ends them all.
+        uint64_t tail_at = UINT64_MAX, cut_at = UINT64_MAX;
+        std::bitset<256> hand_down {}, hand_ended {};
+        uint32_t arp_id = 0;  // the arp's last note
+        bool drums = false;   // on the Drums layout
     };
     // The sequencing pass's calls to a track's engine: straight in at the block's first frame (nothing of it rendered
     // yet) or the old way (every track rendered up to each tick), else kept for its job, at block_at (roadmap P2).
     bool deferring = false; // the sequencing pass of a one-dispatch block is running
     bool keep_call(Slot& slot, const EngineCall& call);
+    static EngineCall note_call(int key, int velocity, float accent, const StepSound& step, uint16_t frame = 0);
     void engine_note_on(Slot& slot, int key, int velocity, float accent = 1, const StepSound& step = {}, bool live = false);
     void engine_note_off(Slot& slot, int key, bool live = false);
     void engine_slide(Slot& slot, int from, int to, int velocity, bool glide, float accent);
@@ -645,9 +720,49 @@ private:
     void engine_bend(Slot& slot, float value); // -1..1
     void engine_pressure(Slot& slot, int key, float value);
     void press_key(unsigned t, Slot& slot, unsigned key, int value, uint64_t at); // and a MIDI track's PRESSURE out
+    void press_out(unsigned t, const Slot& slot, unsigned key, int value, uint64_t at); // that alone
     void make_call(unsigned t, Slot& slot, const EngineCall& call); // one kept call, now
     void render_engine(unsigned t, Slot& slot, unsigned at, unsigned frames); // the engine's frames [at, at + frames)
     void play_calls(unsigned t, Slot& slot, unsigned frames);   // the engine over the whole block, each call at its frame
+    // MIDI FX. A track's notes on their way into its chain (Slot::fx_notes; only then are these called), at frames of its
+    // window: the block's for a note by hand, else MIDI time's, from fx_back frames before the block (window_at()). A
+    // note starts at block_at, its MIDI `shift` frames from there, and ends by itself `length` frames on (below 0:
+    // end_note() ends it). Its id; 0 when it has ended already (no room to keep its end).
+    static bool is_kit(const Slot& slot) { return slot.kind == EngineKind::Sampler; }
+    // Whether `note` (a kit's as its pad_note()) goes into the chain: a kit's pads past key 127 go by it.
+    bool into_fx(const Slot& slot, int note) const { return !(slot.kind == EngineKind::Sampler && slot.sampler.manipulator.enabled() && unsigned(note) < 19) && slot.fx_notes && (!is_kit(slot) || (note & 0xff) < 128); }
+    NoteEvent fx_note(const Slot& slot, int note) const; // of that note: its key, and a kit's pad
+    // What Slot::offs knows the note by: its key, a kit's pad and pitch.
+    static int owed_key(const NoteEvent& note) { return note.pad >= 0 ? pad_voice(note.pad) : note.key; }
+    void press_pad(Slot& slot, NoteEvent note);       // a kit's pad by hand
+    bool release_pad(Slot& slot, int note);           // false: it is not known (Slot::pad_hands)
+    uint32_t start_note(Slot& slot, NoteEvent note, int32_t length = -1, int64_t shift = 0);
+    void end_note(Slot& slot, uint32_t id, int32_t at, bool hand = false, int32_t tail = 0); // its off (tail: NoteEvent::tail); nothing after it goes on from it
+    void end_by(Slot& slot, uint32_t id, int32_t at); // the same at `at`, or where it ends by itself when that is before
+    bool owe_off(Slot& slot, uint32_t id, int key, int32_t length, bool sound, int32_t at); // it started at `at`; key: owed_key()
+    void press_note(Slot& slot, uint32_t id, int key, int value, bool midi = true); // its pressure, 0..127
+    int32_t window_at(const Slot& slot, uint64_t frame) const { return int32_t(int64_t(frame) - int64_t(frame_now)) + slot.fx_back; }
+    int32_t window_shifted(const Slot& slot, int64_t shift) const { return window_at(slot, uint64_t(std::max<int64_t>(0, int64_t(frame_now + block_at) + shift))); }
+    void end_owed(Slot& slot, int32_t at = 0); // every note still owed an off (a clip's, the arp's, Note Repeat's) ends, in MIDI FX at `at`
+    // At a block's start: all the chain plays ends, and nothing waits in it. said: that went out already (leave_note_fx()).
+    void drop_notes(unsigned t, bool said = false);
+    void leave_note_fx(unsigned t); // at a block's start: a clip's notes read ahead go on without the chain
+    void follow_note_fx(unsigned t); // at a block's start: the chain came or went, and what the track played before ends
+    void run_note_fx(unsigned frames); // the block sequenced: each chain's notes to its engine's calls and MIDI out
+    void give_runners(Slot& slot); // its chain's plug-in slots get the plug-ins of their entries
+    void note_control(Slot& slot, uint8_t status, int a, int b); // a controller, bend or channel pressure: to its plug-ins too
+    // What came out of it, the sequencer's from MIDI frame `start` on (now: straight into the engine).
+    void play_notes(unsigned t, Slot& slot, bool now, int64_t start);
+    int64_t due_after(unsigned t, bool hand) const; // when a note's MIDI goes out, from its frame on, as emit() and the MIDI thread have it
+    uint64_t note_at(unsigned t, int key, bool hand, int64_t at); // its frame, but no event of a key before its last
+    void clip_program(unsigned t, uint64_t at, int pattern_index = -1); // a clip's program, after the notes before it
+    void play_waiting(Slot& slot, uint64_t before); // what waits behind the notes, up to frame `before`
+    void end_tails(unsigned t, uint64_t before, uint64_t cut = UINT64_MAX); // the offs held for frames before `before`; those of notes begun before `cut`, at `cut` at the latest
+    NoteContext note_context(unsigned t) const;
+    uint8_t note_root = 0, note_scale = 0; // the project's key
+    std::unique_ptr<NoteRunnerRoom> note_runners = std::make_unique<NoteRunnerRoom>(); // the chains' plug-ins, one after another
+    bool note_fx_out = false;              // leave_out_note_fx()
+    bool note_fx_allowed = true;           // this block: one dispatch, and not left out
     std::atomic<bool> whole_blocks {true};
     int keyed_pad = -1;                            // this block's: the Sidechain's key track, when its key is one kit pad
     bool split_cuts = false;                       // tests: each job cut where the old way cut every track
@@ -716,6 +831,7 @@ private:
     // Roadmap P5: track t's follow action planned from where its pattern started (dice rolled now), and brought.
     void plan_follow(unsigned t);
     void follow(unsigned t);
+    void leave_pattern(unsigned t, unsigned to); // before track t goes to pattern `to`: what Return goes back to
     void stop_track(unsigned t); // a follow action's STOP, or off: what it holds lets go, and it is silent
     FollowDice dice;
     uint16_t scene_tempo = 0; // a scene's tempo waiting for the bar its patterns launch on (0 none)
@@ -733,6 +849,9 @@ private:
     bool launch_due(unsigned t, uint32_t tick) const;
     void relaunch_waits(); // after a Locate: the launches, offs and a scene's tempo and mutes waiting, from the new place
     void scene_mutes_now(); // and now
+    // Issue 179: a track's mute as set (the hand, a scene, a load), moved by its lane, and back as set after it.
+    void set_track_mute(unsigned t, bool on) { slots[t].mute_own = on; put_track_mute(t, on, false); }
+    void put_track_mute(unsigned t, bool on, bool moved);
     // Issue 40: mutes pressed while playing with Rec quantize on wait for the next step of the track's Q (the
     // command's position, in ticks): tracks' mutes and solos (the tracks, and on or off) and kit pads' mutes (a bit a
     // pad), each track's due on one tick (wait_due), set there (mutes_due()) or on Stop.
@@ -814,6 +933,10 @@ private:
     // only by a positive DELAY, the MIDI thread woken for it (set_hand_waker()).
     int64_t track_delay(unsigned t) const;
     void emit(const MidiOutEvent& e) {
+        if (!from_hand && e.track < track_count && e.frame >= slots[e.track].program_at && e.kind != MidiOutEvent::Kind::NoteOn && e.kind != MidiOutEvent::Kind::NoteOff) {
+            auto& out = *slots[e.track].note_out;
+            if (out.count < out.waiting.size()) { out.waiting[out.count++] = e; return; }
+        }
         MidiOutEvent late = e;
         if (from_hand) {
             late.live = true;
@@ -830,6 +953,7 @@ private:
     static bool by_hand(const Command& c); // its MIDI out goes at once: a note, pressure, the mod wheel, a knob, MIDI in
     bool hand_midi(const Command& c, unsigned offset); // a note played by hand: its MIDI out as it is taken (true: done)
     bool from_hand = false, hand_early = false; // applying a command played by hand; the waiting one's MIDI went out
+    uint64_t timed_ns = 0; uint32_t timed_frame = 0; // MIDI thread: send_at()'s last stamp and its frame
     void (*hand_waker)(void*) = nullptr;
     void* hand_waker_context = nullptr;
     bool out_wanted(unsigned t, int key) const;                              // this note of this track goes out
@@ -844,7 +968,7 @@ private:
     void midi_note(unsigned t, int key, int velocity, uint64_t at, int64_t length); // and its off after `length` frames (-1 none)
     void midi_note_off(unsigned t, int key, uint64_t at);
     bool midi_hold(unsigned t, int key, int64_t length, uint64_t at); // a tie: the note sounding goes on `length` frames from `at`
-    void midi_offs_due(uint64_t until);                                      // offs before `until`, at their frames
+    void midi_offs_due(uint64_t until);                                      // offs before `until`, at their frames (a track's with MIDI FX: end_tails())
     void midi_all_off(unsigned track, uint64_t at);                         // 255: every track's
     // A MIDI track's own parameter beyond port and channel: a controller value goes out as a CC; bank and
     // program (any of the three) as the bank selects that are on, then the program, when it is on.
@@ -870,6 +994,14 @@ private:
     std::atomic<uint32_t> parked_serial {0}, resume_serial {0};
     std::atomic<unsigned> parks_done {0};
     std::atomic<uint64_t> blocks_seen {0};
+    // hand_note() (audio thread only): the notes to play at the next block's start, and those played whose
+    // NoteOn from the MIDI thread is still to come (dropped then), each with the block it was handed in.
+    struct Handed { uint8_t track = 0; uint16_t key = 0; int16_t velocity = 0; uint64_t block = 0; };
+    std::array<Handed, hand_slots> handed_play {}, handed_wait {};
+    unsigned handed_plays = 0, handed_waits = 0;
+    std::atomic<uint32_t> handed_total {0}, handed_dropped {0};
+    void play_handed();                      // render(): at the block's start
+    bool drop_handed(const Command& c);      // take_commands(): the MIDI thread's NoteOn for a handed note
     bool park_over() const { return int32_t(resume_serial.load(std::memory_order_acquire) - park_wanted) >= 0; }
     void play_parked(int32_t* out, unsigned frames, float* stems);
     void go_parked(); // audio thread, the last thing in a block
@@ -878,13 +1010,14 @@ private:
     AudioClock clock;
     uint64_t frame_now = 0;                                                  // frames rendered before this block
     std::array<uint8_t, track_count> out_channel {}, out_mode {};
-    struct MidiOff { bool on = false; uint8_t channel = 1, key = 0, track = 0; uint64_t at = 0; MidiDest dest = MidiDest::Config; };
+    struct MidiOff { bool on = false; uint8_t channel = 1, key = 0, track = 0; uint64_t at = 0; MidiDest dest = MidiDest::Config; int64_t due = 0; }; // due: when its on goes out (due_after())
     static MidiOutEvent off_event(const MidiOff& off, uint64_t at) {
         MidiOutEvent e {MidiOutEvent::Kind::NoteOff, off.channel, off.key, 0, 0, at};
         e.dest = off.dest;
         if (off.dest != MidiDest::Config) e.track = off.track;
         return e;
     }
+    static bool open(const MidiOff& off) { return off.at >= uint64_t(INT64_MAX); } // no end yet: an off or a slide ends it
     std::array<MidiOff, 128> midi_offs {};
     // Some off may be on in midi_offs (only midi_note() puts one there). Without one nothing reads them: 3 kB each
     // block and on every note let go, which a block on a cold cache waits for while Pad MIDI Out is off.
@@ -925,7 +1058,7 @@ private:
     Command waiting {};
     bool has_waiting = false;
     unsigned take_commands(unsigned offset, unsigned frames); // those due by `offset`; the offset the next one waits for
-    static bool mid_block(Command::Type type);                // applied inside a block too (notes and values)
+    static bool mid_block(const Command& c);                 // applied inside a block too (notes and values)
     static constexpr int32_t timed_reach = 3 * 128;           // further ahead than a hit can be (three blocks): at once
     // Each tick of a pattern playing: its frame (low 32 bits) and tick_now, for place_at(). The audio thread writes
     // the ring, any thread reads it: four quarters and more back (a power of two, so the count wraps round it whole).
@@ -983,6 +1116,7 @@ private:
     uint32_t auto_quiet = 0;       // RecordAutoEnd: a Free take ends after this long quiet (frames at the model rate; 0 never)
     float auto_silence_db = -60;   // and what quiet is
     std::atomic<bool> monitor_on {false};
+    int monitor_track = -1; // Command::Monitor's: the audio track the input plays through; -1: straight into the mix
     std::atomic<bool> usb_direct {false}, usb_heard_now {false};
     std::atomic<float> usb_gain_l {0}, usb_gain_r {0};
     bool usb_wanted = false;              // this block: a monitor wanted USB-C in, which direct monitoring plays instead
@@ -1002,8 +1136,14 @@ private:
     SpscQueue<512, ArpWritten> arp_written;     // its notes for Seq Record
     bool click = false;
     float click_level = 0.4f, click_env = 0, click_phase = 0, click_step = 0;
+    uint8_t click_sound = 0; // ClickSound
+    struct ClickRing { const ClickHit* hit = nullptr; double at = 0; unsigned wait = 0; };
+    std::array<ClickRing, 2> click_rings {}; // every sound but Beep: the last hit, and the one before ringing out
+    unsigned click_ring = 0;
+    void strike_click(bool first, unsigned wait); // a beat's hit, `first` the bar's, after `wait` frames
     float click_fall = 0.9985f; // the blip's fall a frame: 0.9985 a 44.1 kHz frame, the same time at any rate
     float record_l[block] {}, record_r[block] {};
+    float clean_l[block] {}, clean_r[block] {}; // the same before Rec Input FX, its chain and strip, for a take of notes
     float tap_l[block] {}, tap_r[block] {}; // the Track source this block
     float tap_send_l[bus_count][block] {}, tap_send_r[bus_count][block] {}; // a print host: the tapped kit's pad sends
     unsigned tap_sends = 0;
@@ -1029,6 +1169,15 @@ private:
     bool flex_quantize = true, flex_waiting = false;
     double flex_left = 0; // samples of its bar left
     void start_flex();
+    // Flex Beat's lanes (model/strip.h motion_flex): the track whose Motion moved each last, -1 the hand. Its pattern's
+    // start and Stop put them back (Empty, the mix as set); a pad or K3 takes over until the lane's next point.
+    int flex_by = -1, flex_mix_by = -1;
+    uint8_t flex_mix_own = 100; // the mix as set
+    bool flex_keep = false;     // the lane's point on the pattern's start picks the pad already looping: it plays on
+    void pick_flex(unsigned pad);
+    void set_flex_mix(int value);
+    void move_flex(unsigned t, unsigned param, int value);
+    void restore_flex(unsigned t);
     std::atomic<unsigned> flex_now {0};
     std::unique_ptr<FlexShapes> stock_flex; // use_stock_flex(): the stock app's shapes in place of `flex`
     bool stock_repeat = false;               // use_stock_repeat()
@@ -1216,9 +1365,14 @@ private:
     // Core step 5: each bus's return muted; the input heard by takes after its strip (input_wet) or before, the
     // input after its strip as Monitor hears it (wet_l / wet_r, when it is not recorded wet).
     std::array<bool, bus_count> bus_mute {};
-    bool input_wet = false;
+    bool input_wet = false, input_chained = false; // input_chained: its chain ran in the block before
     float wet_l[block] {}, wet_r[block] {};
     void strip_on_input(unsigned frames, const float*& heard_l, const float*& heard_r);
+    // The audio track Monitor plays the input through as the block has it: monitor_track once the input has faded out
+    // of where it was, then kept, heard or not. Its takes are held back for a later track (compensation) before the
+    // input joins them, not after its chain, so the input waits for no other track.
+    int live_track = -1;
+    bool input_first = false; // this block: the input's chain and strip run before the tracks, so it can join one
     void keep_keys(unsigned frames); // this block's key sources, for the next
     static inline const float silence_block[block] {}; // the key of a track with nothing on it
     // Roadmap P4, delay compensation: each block's plan (plan_compensation(), at its start) of how late each line
@@ -1343,7 +1497,9 @@ private:
     std::atomic<unsigned> kept_on {0}; // pad-fx C
     std::array<std::atomic<uint32_t>, track_count> follows_now {}; // roadmap P5
     std::atomic<uint32_t> stopped_now {0};
+    std::atomic<uint32_t> launch_waits_now {0};
     std::atomic<uint32_t> mute_waits_now {0};
+    std::atomic<uint32_t> track_mutes_now {0}; // issue 179: the tracks muted by Motion, from bit 16 those it moved
     std::array<std::array<std::atomic<uint64_t>, pad_wait_words>, track_count> pad_waits_now {};
 };
 

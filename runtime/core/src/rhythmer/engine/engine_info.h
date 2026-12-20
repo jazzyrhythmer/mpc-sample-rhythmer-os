@@ -33,6 +33,7 @@ enum class Format : uint8_t {
     CcNumber,  // a MIDI controller number 0..127, "CC 74"
     MidiSlot,  // a MIDI track's slot address (engine/midi_engine.h): "CC 74", "CC14 1", "BEND", "PRESS", "NRPN 12"; -1 none
     Sweep,     // -100..100, a DJ filter: "LP 40" to the left, "HP 25" to the right, "Off" in the middle (engine/macros.h)
+    Ratio,     // a compressor's ratio, "4:1", as the mixer strip's COMP writes it
 };
 
 struct ParamInfo {
@@ -70,7 +71,7 @@ enum class StageKind : uint8_t {
     Fx,         // a slot of the track's chain: its first row (Shift: the second); Push the next slot
     Trim, PadMix, AmpEnv, Tune, Play, Filter, FiltEnv, // a kit: the last pad's Sample Mode values
     Follow, Cloud, KitFilter,                          // a kit: Rhythmer's own kit-wide pages
-    Layers,                                            // a kit: the last pad's four layers (roadmap P3)
+    Layers,                                            // a kit: the last pad's layers (roadmap P3)
     Colour,                                            // a kit: the last pad's colour (shell/pad_colour.h)
     PluginSound,       // a PLUGIN track's presets (K1-K3 its performance knobs, engine/macros.h), or its face when it has none; first unless PANEL shows
     PluginEdit,        // a PLUGIN track's own parameters, three a row; the wheel moves the rows
@@ -81,6 +82,7 @@ enum class StageKind : uint8_t {
     // fade out and reverse; WARP how it follows the tempo), and what it records (INPUT: source, monitor, gain).
     Clip, Fades, Warp, AudioInput,
     PluginScreen,      // a PLUGIN track's own screen, drawn by the plug-in (PANEL): its first page; passed over when it has none
+    NoteFx,            // the track's MIDI FX (model/note_fx.h): up to four effects on its notes
 };
 // What the picture over the knobs draws.
 enum class StagePicture : uint8_t {
@@ -95,6 +97,7 @@ enum class StagePicture : uint8_t {
     Colours,   // a kit's bank as its pads sit, each in its colour, the last pad outlined
     Region,    // freeze plan F3: an audio track's pattern's take in its bars, its fades
     Input,     // freeze plan F3: an audio track's pattern as it will record (or records), and the input's level
+    NoteFx,    // the track's MIDI FX in their slots, and the one in hand as it draws itself
 };
 struct StagePage {
     const char* key = ""; // as the soft key names it: "AMP ENV"
@@ -104,7 +107,7 @@ struct StagePage {
     std::array<int8_t, 3> shift {{-1, -1, -1}};
 };
 struct StageGroup {
-    std::array<StagePage, 5> pages;
+    std::array<StagePage, 6> pages;
     uint8_t count;
 };
 struct StageGroups {
@@ -147,12 +150,13 @@ const EngineInfo& engine_info(EngineKind kind);
 const StageGroups& stage_groups(EngineKind kind);
 // Stage's shared pages. Every track gives B1-B3 the same jobs: B1 the
 // source (a kit's sample, a plug-in, a MIDI device), B2 how it plays (a kit's
-// play pages, ARP and CHORD), B3 where it goes (MIX, SENDS, then a kit's
+// play pages, ARP, CHORD and MIDI FX), B3 where it goes (MIX, SENDS, then a kit's
 // filters or a plug-in's FX).
 constexpr StagePage stage_mix {"MIX", StageKind::Mix, StagePicture::Mix};
 constexpr StagePage stage_sends {"SENDS", StageKind::Sends, StagePicture::Sends};
 constexpr StagePage stage_arp {"ARP", StageKind::Arp, StagePicture::Arp};
 constexpr StagePage stage_chord {"CHORD", StageKind::Chord, StagePicture::Chord};
+constexpr StagePage stage_note_fx {"MIDI FX", StageKind::NoteFx, StagePicture::NoteFx};
 constexpr StagePage stage_fx {"FX", StageKind::Fx, StagePicture::Fx};
 // Edit's pages for an engine: its own, then the mod matrix, which every
 // engine shares ("a page like any other").
@@ -171,7 +175,7 @@ unsigned available_engines(std::array<EngineKind, size_t(EngineKind::Count)>& ou
 
 // A sound's full parameter values.
 void sound_values(const EngineInfo& info, unsigned sound, std::array<int16_t, max_params>& out);
-// Loads an engine and one of its sounds onto a track (model only).
+// Loads an engine and one of its sounds onto a track (model only). A track that becomes a kit loses its MIDI FX.
 void load_sound(Track& track, EngineKind kind, unsigned sound);
 
 // The value as a knob card shows it: the number and its unit.

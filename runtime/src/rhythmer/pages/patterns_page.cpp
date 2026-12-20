@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-// PATTERNS (the SEQUENCE hub's B1 pressed again, after Sequences): the selected track's sixteen patterns of the bank in view, drawn
+// CLIPS (the SEQ hub's B1; with Sequences on, B1 pressed again after Sequences): the selected track's sixteen patterns of the bank in view, drawn
 // as the pads sit (pad 1 bottom left, 13 top left), so a cell is the pad that launches it. The pads launch them
 // as Seq held does (shell/seq_layer.h): at the next bar (stopped, at once), hold one and tap another to copy,
 // Erase + pad clears (asked first); they light as the cells. Pad Bank steps the bank (A-H), as Seq held + Pad Bank.
@@ -9,24 +9,31 @@
 // Right: the eight tracks in view, each with the pattern it plays and how far along it is, OFF for a track off in
 // its sequence; a track off what the sequence in hand keeps for it carries a not-equal mark (shell/sequences.h).
 // The wheel selects the track (the list on the right follows it, eight at a time). The header shows the sequence in
-// hand, and Push launches it again (every track back on what it keeps); Shift + wheel moves the playhead by Q (stopped: where Shift + Play carries on from). Minus / Plus move the track. K1-K3: the pattern's length, Q, swing (Shift: any bars, time signature,
-// the metronome's level). B1-B3 PATTERNS / ROLL / MOTION (B1 again: SCENES); Shift + B1 SCENE (K1 the scene's tempo, Push
-// names it), Shift + B2 FOLLOW (the pattern's follow action, Shift + K1 OR, Push puts it on its column), Shift + B3
+// hand, and Push launches it again (every track back on what it keeps); Shift + wheel moves the playhead by Q (stopped: where Shift + Play carries on from). Minus / Plus move the track. K1-K3: the pattern's length, Q and swing (Shift: the length in
+// sixteenths, time signature, the track's speed). B1-B3 CLIPS / ROLL / MOTION (B1 again: Sequences, with Sequences
+// on); Shift + B1 SCENE, with Sequences on (K1 the sequence's tempo, K2 its colour, Push names it), Shift + B2
+// FOLLOW (the pattern's follow action, Shift + K1 OR, Push puts it on its column), Shift + B3
 // VARY (a variation of the pattern into the next empty one; the wheel picks, Push or B3 makes it).
 #include "rhythmer/model/chord_gen_access.h"
+#include "rhythmer/model/scales.h"
 #include "rhythmer/pages/common.h"
 #include "rhythmer/pages/pages.h"
 #include "rhythmer/model/generators.h"
+#include "rhythmer/shell/empty_pad.h"
 #include "rhythmer/shell/features.h"
 #include "rhythmer/shell/sequences.h"
 #include "rhythmer/shell/step_lane.h"
 #include "rhythmer/model/step_order.h"
 #include "rhythmer/ui/widgets.h"
+#include "rhythmer/shell/pattern_name.h"
+#include "rhythmer/ui/pad_grid.h"
 #include <algorithm>
+#include <iterator>
 
 namespace rhythmer {
 namespace {
 using namespace ui;
+#include "performance_sheet.inc"
 
 constexpr float cell_w = 47, cell_h = 32.5f, cell_gap = 3, grid_x = zone::pad, grid_y = zone::picture_y + 3;
 constexpr float list_x = 214, list_w = zone::width - zone::pad - list_x;
@@ -45,7 +52,10 @@ unsigned scene_of(const Project& project, const UiState& ui) { return sequence_i
 
 void draw_cell(Paint& p, const Snapshot& s, unsigned k) {
     unsigned t = s.ui.track % track_count, n = s.ui.pad_pattern(k);
-    float x = grid_x + (k % 4) * (cell_w + cell_gap), y = grid_y + (3 - k / 4) * (cell_h + cell_gap);
+    constexpr PadGrid grid {grid_x, grid_y, cell_w, cell_h, cell_gap, cell_gap};
+    const PadCell at = grid.at(k);
+    const float x = at.x, y = at.y;
+    report_cell(k, x, y, cell_w, cell_h); // the console's cursor over the pads (rhythmer/console/)
     auto c = track_colour(t);
     const auto& track = s.project.tracks[t];
     const auto& sketch = s.sketches[t][n];
@@ -66,11 +76,11 @@ void draw_cell(Paint& p, const Snapshot& s, unsigned k) {
     } else {
         p.fill(x, y, cell_w, cell_h, colour::quiet, 4);
     }
-    auto number = juce::String(n + 1);
+    auto number = juce::String(pattern_cell_name(n)); // A1-H16 (D4-A)
     auto style = plain(ink, type::small, Weight::Bold);
     p.text(number, x + 5, y + 3, 24, 13, style);
     if (playing) icon(p, direction_icon(track), x + cell_w - 12, y + 4, 8, colour::bg, 1.4f);
-    else if (queued) p.text("NEXT", x + cell_w - 34, y + 3, 30, 13, plain(c, type::small, Weight::Bold), juce::Justification::centredRight);
+    else if (queued) icon(p, Icon::Clock, x + cell_w - 13, y + 3.5f, 9, c, 1.4f); // waits for its launch: no room for NEXT beside A12
     else if (notes && sketch.follows) icon(p, Icon::ArrowRight, x + cell_w - 12, y + 4, 8, colour::sec, 1.4f); // a follow action
     if (notes && sketch.follows && playing) icon(p, Icon::ArrowRight, x + cell_w - 22, y + 4, 8, colour::bg, 1.4f);
     // The sequences that keep this pattern: the first two, then how many more.
@@ -111,7 +121,7 @@ void draw_tracks(Paint& p, const Snapshot& s, unsigned first) {
             continue;
         }
         icon(p, direction_icon(track), list_x + 21, cy - 3.5f, 7, c, 1.2f); // its direction: forward, REV, RND
-        float nw = p.text(juce::String(live + 1), list_x + 31, y, 22, rh, plain(colour::text, type::small, Weight::SemiBold));
+        float nw = p.text(juce::String(pattern_name(live)), list_x + 31, y, 22, rh, plain(colour::text, type::small, Weight::SemiBold));
         float after = list_x + 33 + nw;
         if (track.speed != speed_normal) // its speed when not x1 (Shift + K3)
             after += 2 + p.text(juce::String::fromUTF8(speed_name(track.speed)), after, y, 40, rh, plain(colour::sec, type::small, Weight::SemiBold));
@@ -132,14 +142,14 @@ void draw(Paint& p, const Snapshot& s) {
     unsigned first = s.ui.track / 8 * 8, column = scene_of(s.project, s.ui);
     auto c = colour_of(s);
     Header h = header_of(s);
-    // After the pads chip (PATTERNS) the header has room for one more: the sequence in view (FOLLOW: the pattern in
+    // After the pads chip (CLIPS) the header has room for one more: the sequence in view (FOLLOW: the pattern in
     // hand). The bank follows and shows only where there is room; the cells' numbers say it too (1-16 is bank A).
     const auto& scene = s.project.scenes[column];
     if (s.ui.patterns_cards == 2) // FOLLOW: the pattern in hand's
-        h.left.push_back(chip("T" + juce::String(s.ui.track + 1) + " P" + juce::String(s.track().pattern % pattern_count + 1), c));
+        h.left.push_back(chip("T" + juce::String(s.ui.track + 1) + " " + juce::String(pattern_name(s.track().pattern)), c));
     else if (sequences_on(s.ui)) { // Sequences Off: no sequence in hand, none named
-        juce::String id = "SEQ " + juce::String(column + 1), name(scene.name);
-        h.left.push_back(chip(name.isEmpty() || name == id ? id : id + " " + name, colour::amber)); // a name of its own beside its number
+        juce::String id = "SCENE " + juce::String(column + 1), name(scene.name);
+        h.left.push_back(chip(name.isEmpty() || name == id ? id : id + " " + name, colour::text)); // a name of its own beside its number
     }
     h.left.push_back(bank_pill(s));
     // Rec Quantize (Shift + Pad 10) on or off, after the scene: the header leaves it out when there is no room. Q is K2's card.
@@ -150,17 +160,18 @@ void draw(Paint& p, const Snapshot& s) {
         h.right.push_back(direction == PlayDirection::Forward ? pill(speed, c) : pill(direction_icon(s.track()), speed, c));
     }
     h.right.push_back(tag_of(s, s.ui.track));
-    SoftKeys keys {{"PATTERNS", "ROLL", motion_key(s)}, 0, c};
-    keys.dots[0] = 2; keys.dot_at[0] = 1;
+    SoftKeys keys = seq_keys(s);
     if (s.ui.sheet_open) keys = SoftKeys {{"BACK", s.ui.gen8_mode==0?"VARY":s.ui.gen8_mode==1?"SETUP":s.ui.gen8_mode==5?"PAGE":s.ui.gen8_mode==4?"SETTINGS":"GEN", s.ui.gen8_mode==3?(s.project.gen8.assign?"SELECT":"DONE"):((s.ui.gen8_mode==0&&s.ui.sheet_row>=4)||(s.ui.gen8_mode==2&&s.ui.sheet_row>=5))?"OPEN":"APPLY"}, 2, c, {KeyIcon::Back, KeyIcon::None, KeyIcon::Check}};
     if(s.ui.sheet_open&&s.ui.gen8_mode==5){keys.dots[1]=5;keys.dot_at[1]=s.ui.chord_gen_page%5;}
-    else if (s.ui.shift&&!s.ui.sheet_open) {
-        keys = SoftKeys {{"SEQUENCE", follow_shown(s.ui) ? "FOLLOW" : "", "GEN"}, -1, c};
-        if (s.ui.patterns_cards == 1) keys.tints[0] = colour::amber;
-        if (s.ui.patterns_cards == 2) keys.tints[1] = colour::amber;
+    else {
+        SoftKeys shift {{sequences_on(s.ui) ? "SCENE" : "", follow_shown(s.ui) ? "FOLLOW" : "", "GEN"}, -1, c}; // FOLLOW and VARY are Full's
+        if (s.ui.patterns_cards == 1 || s.ui.patterns_cards == 2) shift.active = int(s.ui.patterns_cards) - 1; // whose cards K1-K3 hold: its bar
+        keys = key_rows(s, std::move(keys), std::move(shift));
     }
     if(s.ui.sheet_open && s.ui.gen8_mode==2 && s.ui.break_pending>=0 && s.ui.break_job_track==s.ui.track)
         keys=SoftKeys{{"CANCEL","",""},-1,c,{KeyIcon::Back,KeyIcon::None,KeyIcon::None}};
+    if(s.ui.sheet_open&&s.ui.gen8_mode>=Arrange)
+        keys=SoftKeys{{"BACK",(s.ui.gen8_mode==Lane||s.ui.gen8_mode==Keep)?(s.ui.perf.listening?"REVERT":"PREVIEW"):s.ui.gen8_mode==Arrange?"GROUP":"PREV",s.ui.gen8_mode==Snaps?"DONE":s.ui.gen8_mode==Keep?"KEEP":s.ui.gen8_mode==Arrange?"APPEND":"APPLY"},-1,c,{KeyIcon::Back,KeyIcon::None,KeyIcon::Check}};
     frame(p, s, keys, h);
 
     for (unsigned k = 0; k < pattern_pads; ++k) draw_cell(p, s, k);
@@ -168,28 +179,30 @@ void draw(Paint& p, const Snapshot& s) {
 
     if (s.ui.sheet_open) { // Push: VARY, a variation of the pattern into the next empty one (roadmap P1)
         p.dim_zone(zone::picture_y, zone::picture_h, 0.7f);
-        MenuSheet m;
-        m.title = "INTO THE NEXT EMPTY PATTERN"; m.accent = c;
+        CardSheet m; m.knobs=true; m.chip_colour=c;
+        if(s.ui.gen8_mode>=Arrange){performance_sheet(p,s,m);return;}
+        m.title = "INTO THE NEXT EMPTY CLIP"; m.accent = c;
         bool kit = s.track().engine == EngineKind::Sampler || drum_pads(s.track());
         for (unsigned v = 0; v < unsigned(Variation::Count); ++v) {
             bool here = variation_on_kit(Variation(v)) || !kit;
-            m.rows[v] = {variation_name(Variation(v)), v < 3 ? juce::String(s.ui.vary_amount) + " %" : juce::String(), false, false, !here};
+            m.items[v] = {Icon::Dice, variation_name(Variation(v)), v < 3 ? juce::String(s.ui.vary_amount) + " %" : juce::String(), false, false, !here};
         }
         if(s.ui.gen8_mode!=1) {
-            static const char* gen[] {"GENERATE SONG","MUTATE SONG","GENERATE TRACK","MUTATE TRACK","ENGINE GEN","GEN SETUP"};
-            static const char* brk[] {"GENRE CHOPS","STRAIGHT","RANDOM CHOPS","MUTATE CHOPS","TAIL FILL","BROWSE SAMPLE","BRK PERF"};
+            static const char* gen[] {"GEN 4 TRACKS","MUTATE 4 TRACKS","GENERATE TRACK","MUTATE TRACK","ENGINE GEN","GEN SETUP","ARRANGE SONG","MIX SNAPSHOTS","KIT LANE"};
+            static const char* brk[] {"GENRE CHOPS","STRAIGHT","RANDOM CHOPS","MUTATE CHOPS","TAIL FILL","BROWSE SAMPLE","BRK PERF","KEEP PERF"};
             bool br=s.track().engine==EngineKind::Sampler&&s.track().break_bars;
             bool acid=s.track().engine==EngineKind::Plugin&&s.track().plugin<max_plugins&&std::string(s.project.plugins[s.track().plugin].name)=="Acid Engine";
-            m.count=(s.ui.gen8_mode==4||s.ui.gen8_mode==5)?2:s.ui.gen8_mode==2?7:6;
-            for(unsigned i=0;i<m.count;i++) m.rows[i]={s.ui.gen8_mode==2?brk[i]:gen[i],{},false,false,false};
-            if(s.ui.gen8_mode==0&&!s.project.gen8.assign){m.rows[0]={"GENERATE MIDI",{},false,false,false};m.rows[1]={"MUTATE MIDI",{},false,false,false};}
-            if(s.ui.gen8_mode==0)m.rows[4]={br?"BREAK GEN":acid?"ACID GEN":chord_gen_available(s.project,s.ui.track)?"CHORD GEN":"VARIATIONS",{},false,false,false};
-            if(s.ui.gen8_mode==4){m.rows[0]={"GENERATE ACID",{},false,false,false};m.rows[1]={"MUTATE ACID",{},false,false,false};}
+            m.count=(s.ui.gen8_mode==4||s.ui.gen8_mode==5)?2:s.ui.gen8_mode==2?8:rhythmer_kit_track(s.project,s.track())?9:8;
+            for(unsigned i=0;i<m.count;i++) m.items[i]={Icon::Dice, s.ui.gen8_mode==2?brk[i]:gen[i],{},false,false,false};
+            if(s.ui.gen8_mode==0&&!s.project.gen8.assign){m.items[0]={Icon::Dice, "GENERATE MIDI",{},false,false,false};m.items[1]={Icon::Dice, "MUTATE MIDI",{},false,false,false};}
+            if(s.ui.gen8_mode==0)m.items[4]={Icon::Dice, br?"BREAK GEN":acid?"ACID GEN":chord_gen_available(s.project,s.ui.track)?"CHORD GEN":"VARIATIONS",{},false,false,false};
+            if(s.ui.gen8_mode==4){m.items[0]={Icon::Dice, "GENERATE ACID",{},false,false,false};m.items[1]={Icon::Dice, "MUTATE ACID",{},false,false,false};}
             m.title=s.ui.gen8_mode==4?"ACID ENGINE / TRACK":s.ui.gen8_mode==2?"16 SLICES / TEMPO SYNC":(s.project.gen8.assign?juce::String("T1 KIT / T2-4 INSTRUMENTS"):"T"+juce::String(s.project.gen8.first+1)+"-"+juce::String(s.project.gen8.last+1)+" MIDI ONLY");
             if(s.ui.gen8_mode==0){
                 const auto target="T"+juce::String(s.ui.track+1);
-                m.rows[2]={"GENERATE "+target,{},false,false,false};m.rows[3]={"MUTATE "+target,{},false,false,false};
-                if(s.ui.sheet_row==2||s.ui.sheet_row==3)m.title=target+" / TRACK GEN / KEEP SOUND";
+                m.items[2]={Icon::Dice, "GENERATE "+target,{},false,false,false};m.items[3]={Icon::Dice, "MUTATE "+target,{},false,false,false};
+                if(s.ui.sheet_row>=6)m.title=s.ui.sheet_row==6?"4 CLIPS TO SONG":s.ui.sheet_row==7?"SAVE AND RECALL MIX":"GENERATE ONE PAD";
+                else if(s.ui.sheet_row==2||s.ui.sheet_row==3)m.title=target+" / TRACK GEN / KEEP SOUND";
                 else if(s.project.gen8.assign)m.title="T"+juce::String(gen_song_first(s.project.gen8)+1)+"-"+juce::String(gen_song_first(s.project.gen8)+4)+(s.ui.sheet_row==1?" / KEEP SOUNDS":" / NEW SOUNDS");
                 else m.title="MIDI T"+juce::String(std::min(s.project.gen8.first,s.project.gen8.last)+1)+"-"+juce::String(std::max(s.project.gen8.first,s.project.gen8.last)+1);
             }
@@ -197,18 +210,18 @@ void draw(Paint& p, const Snapshot& s) {
             if(s.ui.gen8_mode==2){
                 bool ready=true;for(unsigned i=0;i<16;++i)ready&=s.track().pads[(s.track().bank%sampler_banks)*16+i].used();
                 m.title="T"+juce::String(s.ui.track+1)+(ready?" / 16 CHOPS":" / LOAD A LOOP");
-                if(!ready)for(unsigned i=0;i<5;++i)m.rows[i].off=true;
-                if(s.ui.break_pending>=0 && s.ui.break_job_track==s.ui.track){m.title="LOADING LOOP / PLEASE WAIT";for(unsigned i=0;i<m.count;++i)m.rows[i].off=true;}
+                if(!ready)for(unsigned i=0;i<5;++i)m.items[i].off=true;
+                if(s.ui.break_pending>=0 && s.ui.break_job_track==s.ui.track){m.title="LOADING LOOP / PLEASE WAIT";for(unsigned i=0;i<m.count;++i)m.items[i].off=true;}
             }
-            if(s.ui.gen8_mode==5){m.title="T"+juce::String(s.ui.track+1)+" / "+juce::String(s.ui.chord_gen_page%5+1)+" OF 5";m.rows[0]={"NEW CHORDS",{},false,false,false};m.rows[1]={"MUTATE CHORDS",{},false,false,false};}
+            if(s.ui.gen8_mode==5){m.title="T"+juce::String(s.ui.track+1)+" / "+juce::String(s.ui.chord_gen_page%5+1)+" OF 5";m.items[0]={Icon::Dice, "NEW CHORDS",{},false,false,false};m.items[1]={Icon::Dice, "MUTATE CHORDS",{},false,false,false};}
             if(s.ui.gen8_mode==4)m.title="T"+juce::String(s.ui.track+1)+" / SETTINGS "+juce::String(s.ui.acid_gen_page%2+1)+" OF 2";
             if(s.ui.gen8_mode==3){m.count=s.project.gen8.assign?4:1;
-                for(unsigned i=0;i<m.count;i++){m.rows[i]={s.project.gen8.assign?"T"+juce::String(i*4+1)+" - T"+juce::String(i*4+4):juce::String("RETURN TO GEN"),s.project.gen8.assign?"KIT T"+juce::String(i*4+1):juce::String(),false,false,false};}m.title=s.project.gen8.assign?"T"+juce::String(gen_song_first(s.project.gen8)+1)+" KIT / T"+juce::String(gen_song_first(s.project.gen8)+2)+"-"+juce::String(gen_song_first(s.project.gen8)+4):"MIDI: FROM - TO";}
+                for(unsigned i=0;i<m.count;i++){m.items[i]={Icon::Dice, s.project.gen8.assign?"T"+juce::String(i*4+1)+" - T"+juce::String(i*4+4):juce::String("RETURN TO GEN"),s.project.gen8.assign?"KIT T"+juce::String(i*4+1):juce::String(),false,false,false};}m.title=s.project.gen8.assign?"T"+juce::String(gen_song_first(s.project.gen8)+1)+" KIT / T"+juce::String(gen_song_first(s.project.gen8)+2)+"-"+juce::String(gen_song_first(s.project.gen8)+4):"MIDI: FROM - TO";}
         } else m.count = unsigned(Variation::Count);
         m.current = s.ui.sheet_row % m.count;
         m.detail = {};
         if(s.ui.gen8_mode==5)m.detail=chord_gen_param_text(s.track().chord_gen,13,s.project.root,s.project.scale)+" "+chord_gen_param_text(s.track().chord_gen,14,s.project.root,s.project.scale);
-        wide_sheet(p, m, s.ui.gen8_mode==5?"CHORD GEN":s.ui.gen8_mode==4?"ACID GEN":s.ui.gen8_mode==3?"GEN SETUP":s.ui.gen8_mode==1?"VARY":s.ui.gen8_mode==2?"BREAK":"GEN", c); // two columns: the cards (K1 the amount) stay in view
+        m.chip=s.ui.gen8_mode==5?"CHORD GEN":s.ui.gen8_mode==4?"ACID GEN":s.ui.gen8_mode==3?"GEN SETUP":s.ui.gen8_mode==1?"VARY":s.ui.gen8_mode==2?"BREAK":"GEN"; card_sheet(p,m); // two columns: the cards (K1 the amount) stay in view
         return;
     }
 
@@ -218,6 +231,9 @@ void gen_push(Context& c) { // VARY: Push opens it on the row last used; there P
     if (c.ui.sheet_open) {
         unsigned mode=c.ui.gen8_mode, row=c.ui.sheet_row;
         if(mode==2 && c.ui.break_pending>=0 && c.ui.break_job_track==c.ui.track){c.notice("Loading BREAK sample");return;}
+        if(mode>=Arrange){c.perf_change(row,1);return;}
+        if(mode==0&&row>=6){c.perf_open(row==6?Arrange:row==7?Snaps:Lane);return;}
+        if(mode==2&&row==7){c.perf_open(Keep);return;}
         if(mode==3){if(c.project.gen8.assign){c.project.gen8.group=uint8_t(std::min(row,3u));c.dirty=true;}c.ui.gen8_mode=0;c.ui.sheet_row=0;return;}
         if(mode==0&&row>=4) {
             bool br=c.track().engine==EngineKind::Sampler&&c.track().break_bars;
@@ -237,7 +253,7 @@ void gen_push(Context& c) { // VARY: Push opens it on the row last used; there P
     c.ui.sheet_open = true;c.ui.gen8_mode=0;c.ui.sheet_row=0;
 }
 
-// Push: the sequence in hand again (every track back on what it keeps); on SEQUENCE its name, on FOLLOW the follow
+// Push: the sequence in hand again (every track back on what it keeps); on SCENE its name, on FOLLOW the follow
 // action onto the patterns the other tracks are on; on VARY the variation.
 void push(Context& c) {
     auto& ui = c.ui;
@@ -252,7 +268,7 @@ void push(Context& c) {
 void wheel(Context& c, int delta) {
     auto& ui = c.ui;
     if(c.ui.sheet_open && c.ui.gen8_mode==2 && c.ui.break_pending>=0 && c.ui.break_job_track==c.ui.track)return;
-    if (c.ui.sheet_open) { int count=c.ui.gen8_mode==3?(c.project.gen8.assign?4:1):(c.ui.gen8_mode==4||c.ui.gen8_mode==5)?2:c.ui.gen8_mode==2?7:6; c.ui.sheet_row = uint8_t(std::clamp<int>(c.ui.sheet_row + delta, 0, count - 1)); return; }
+    if (c.ui.sheet_open) { int count=c.ui.gen8_mode==3?(c.project.gen8.assign?4:1):(c.ui.gen8_mode==4||c.ui.gen8_mode==5)?2:c.ui.gen8_mode==2?8:c.ui.gen8_mode==Lane?7:c.ui.gen8_mode==Snaps?4:c.ui.gen8_mode==Arrange?(c.ui.perf.extra<0?11:12):c.ui.gen8_mode==Keep?2:rhythmer_kit_track(c.project,c.track())?9:8; c.ui.sheet_row = uint8_t(std::clamp<int>(c.ui.sheet_row + delta, 0, count - 1)); return; }
     if (ui.shift) { ui.shift_used = true; c.locate(delta); return; } // Shift: the playhead by Q (stopped: where Shift + Play carries on)
     c.select_track(unsigned(std::clamp<int>(int(ui.track) + delta, 0, int(track_count) - 1)));
 }
@@ -267,6 +283,12 @@ void soft(Context& c, int key) {
     if (c.ui.sheet_open) { // BACK, -, DO IT
         if(key==0){c.back();return;}
         if(c.ui.gen8_mode==2 && c.ui.break_pending>=0 && c.ui.break_job_track==c.ui.track){c.notice("Loading BREAK sample");return;}
+        if(c.ui.gen8_mode>=Arrange){
+            if(key==1&&(ui.gen8_mode==Lane||ui.gen8_mode==Keep)){c.perf_apply(true);return;}
+            if(key==1)c.perf_change(ui.gen8_mode==Arrange?0:ui.sheet_row,-1);
+            if(key==2)c.perf_apply();
+            return;
+        }
         if(key==1&&c.ui.gen8_mode==5){c.ui.chord_gen_page=uint8_t((c.ui.chord_gen_page+1)%5);return;}
         if(key==1&&c.ui.gen8_mode==4){c.ui.acid_gen_page=uint8_t((c.ui.acid_gen_page+1)%2);return;}
         if (key == 1) {c.ui.gen8_mode=c.ui.gen8_mode==0?1:c.ui.gen8_mode==1?3:0;c.ui.sheet_row=c.ui.gen8_mode==3&&c.project.gen8.assign?c.project.gen8.group:0;}

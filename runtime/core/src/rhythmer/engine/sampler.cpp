@@ -7,9 +7,6 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#endif
 
 namespace rhythmer {
 using namespace sampler;
@@ -86,14 +83,17 @@ void SamplerEngine::share_streams() {
     if (!pager || pager->waiters() <= 0) return;
     for (auto& v : voices) {
         if (!v.waits || v.pad < 0) continue;
-        const uint32_t at = uint32_t(std::max(0.0, v.stretch ? v.place : v.position));
-        const uint32_t safe = v.head_end > at ? v.head_end - at : 0; // what is held from here on
-        const int stream = pager->open(*v.waits, at, false, float(std::max(v.advance, v.step)), safe);
+        const double place = v.stretch ? v.place : v.position;
+        const bool down = v.pong && v.downward(place); // a ping-pong loop on its way back
+        const uint32_t at = uint32_t(std::max(0.0, v.fold(place)));
+        const uint32_t safe = down ? (at > v.head_end ? at - v.head_end : 0) : v.head_end > at ? v.head_end - at : 0; // what is held from here on
+        const int stream = pager->open(*v.waits, at, down, float(std::max(v.advance, v.step)), safe);
         if (stream < 0) break; // none free yet
         pager->stop_waiting();
         v.waits = nullptr;
         v.stream = stream;
         v.capped = false;
+        v.way_back = down;
     }
     while (pager->claim()) {
         Voice* oldest = nullptr;
@@ -133,7 +133,7 @@ void SamplerEngine::start(Voice& v, const PadSound& sound, int pad, int velocity
     const uint32_t total = part ? part->total : streamed ? streamed->total : data->frames;
     v.start = std::min(zone ? zone->start : at_rate(sound.start), total - 1);
     uint32_t end = zone ? zone->end : at_rate(sound.end);
-    if (stock && !zone && end && !sound.loop) ++end; // the stock app plays to its End frame (a loop goes round before it)
+    if (stock && !zone && end && !sound.loops()) ++end; // the stock app plays to its End frame (a loop goes round before it)
     v.end = end && end <= total ? end : total;
     if (v.end <= v.start + 1) { v.pad = -1; return; }
     v.l = part ? part->left : streamed ? streamed->left : data->left.data();
@@ -171,11 +171,12 @@ void SamplerEngine::start(Voice& v, const PadSound& sound, int pad, int velocity
     if ((part || streamed) && pager && !(streamed && v.cloud)) { // a long sample's cloud reads only what is held
         // A zone's start is held, its end is not; a long sample's pads hold where they start, and end when reversed.
         const uint32_t safe = part && v.reverse ? 0 : stream_chunk;
+        v.way_back = v.reverse;
         v.stream = pager->open(part ? *part : *streamed, uint32_t(v.position), v.reverse, float(std::max(v.advance, v.step)), safe);
         if (v.stream < 0) { // no stream free: what is held plays, then it ends
             if (v.reverse && part) { v.pad = -1; return; }
             v.capped = true;
-            v.head_end = v.reverse ? (v.end > stream_chunk ? v.end - stream_chunk : 0) : std::min(v.start + stream_chunk, v.end);
+            v.head_end = v.reverse ? (v.file_end() > stream_chunk ? v.file_end() - stream_chunk : 0) : std::min(v.start + stream_chunk, v.file_end());
             if (!v.reverse) { v.waits = part ? part : streamed; pager->wait(); } // share_streams() may find it one
         }
     }
@@ -216,7 +217,7 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     // A pitch change leaves the length alone under PITCH Stretch, and under
     // Warp by Time stretch; Warp Off plays it by speed, so tuned pads stay clean.
     double rate = 1.0;
-    const double frames = double(v.end - v.start);
+    const double frames = double((zone ? v.end : v.region) - v.start);
     v.follows = false;
     if (zone) {} // no tempo of its own, and no Warp: a zone is one note of many
     else if (sound.warp == warp_seq) {
@@ -368,12 +369,34 @@ inline void SamplerEngine::glide(Voice& v) {
 // A kit pad's loop over the voice's region: its point (the start when locked), the fades at a one shot's region
 // edges inside the file, and (roadmap P3) its seam's crossfade.
 void SamplerEngine::loop_setup(Voice& v, const PadSound& sound) {
-    v.loop = sound.loop && v.pad < int(sampler_pads);
+    v.region = v.end;
+    v.pong = false;
+    v.loop = sound.loops() && v.pad < int(sampler_pads) && !(sound.quantum && v.reverse); // step PLAY may turn it round
+    if (v.loop && sound.quantum) {
+        const uint32_t to = uint32_t(std::min<long long>(std::llround(sound.tail.end * v.scale), v.total));
+        const uint32_t at = uint32_t(std::llround(sound.tail.start * v.scale));
+        if (at > v.start && to > at + 16) {
+            v.end = v.loop_hi = to; v.loop_at = at;
+            v.edge_in = v.edge_out = false;
+            v.xfade_kind = 4;
+            v.xfade = std::min({uint32_t(std::lround(sound.tail.fade * v.scale)), at, to - at});
+            v.raise = sound.tail.gain / 100.0 / 6.0206 / double(to - at);
+            v.equal = sound.tail.equal;
+            return;
+        }
+        v.loop = false;
+    }
     v.loop_at = std::clamp(uint32_t(std::llround(sound.loop_point() * v.scale)), v.start, v.end - 2);
     v.loop_hi = v.end; // what a stream's reading must reach before it goes round (admit())
     v.edge_in = !v.loop && v.start > 0 && !stock;    // the file's own start and end need no fade (nor the stock app's)
     v.edge_out = !v.loop && v.end < v.total && !stock;
     v.xfade_kind = 0; v.xfade = 0;
+    if (v.loop && sound.pong && !sound.cloud && v.end < (1u << 31)) { // its turns need no crossfade: the sound runs on at both
+        v.pong = true;
+        v.turn = v.end - 1;
+        v.end = v.loop_hi = 2 * v.turn - v.loop_at;
+        return;
+    }
     if (!v.loop || !sound.loop_xfade) return;
     // Its time in the frames it reads, at most half the loop.
     const double read_rate = dsp::model_rate * v.scale;
@@ -395,11 +418,12 @@ void SamplerEngine::reach(Voice& v, const PadSound& sound) {
     const uint32_t total = v.total;
     const uint32_t start = std::min(uint32_t(std::llround(sound.start * v.scale)), total - 1);
     uint32_t end = uint32_t(std::llround(sound.end * v.scale));
-    if (stock && end && !sound.loop) ++end; // the stock app plays to its End frame (a loop goes round before it)
+    const bool loops = sound.loops() && !(sound.quantum && sound.reverse);
+    if (stock && end && !loops) ++end; // the stock app plays to its End frame (a loop goes round before it)
     end = end && end <= total ? end : total;
     if (end <= start + 1) return;
     const bool reverse = sound.reverse;
-    const bool streaming = v.stream >= 0 || v.capped;
+    const bool streaming = v.stream >= 0 || v.capped || v.pinned;
     if (v.wait) {
         v.start = start; v.end = end; v.reverse = reverse;
         loop_setup(v, sound);
@@ -407,21 +431,34 @@ void SamplerEngine::reach(Voice& v, const PadSound& sound) {
         if (streaming) stream_from(v);
         return;
     }
-    const bool was_reverse = v.reverse;
-    const double was_at = v.stretch ? v.place : v.position;
+    const double was_place = v.stretch ? v.place : v.position, was_at = v.fold(was_place);
+    const bool was_down = v.downward(was_place), was_pong = v.pong;
+    const uint32_t was_turn = v.turn;
     // Within a region edge's fade of it counts as reached: the fade would come in a step.
-    const double at = v.stretch ? v.place : v.position, edge = edge_frames * v.scale;
-    if (!sound.loop && (reverse ? at < start + edge : at >= end - 1 - edge)) { v.choked = true; return; }
+    const double at = was_at, edge = edge_frames * v.scale;
+    if (!loops && (reverse ? at < start + edge : at >= end - 1 - edge)) { v.choked = true; return; }
     v.reverse = reverse;
     v.start = !reverse && at < start + edge ? std::min(v.start, uint32_t(std::max(0.0, at))) : start;
     const bool above = reverse && at > end - 1 - edge;
-    v.end = above && !sound.loop ? std::max(v.end, uint32_t(at) + 2) : end;
+    v.end = above && !loops ? std::max(v.end, uint32_t(at) + 2) : end;
     loop_setup(v, sound);
-    if (above && v.loop) { // round into the loop from its end, as it would come round
-        if (v.stretch) v.place = v.end - 1;
-        else v.position = v.end - 1;
+    if (was_pong && (!v.pong || v.turn != was_turn)) { // what was on the way back is on it still, from the new turn; or there is none now
+        auto moved = [&](double& place) {
+            if (place <= was_turn) return;
+            place = v.pong ? std::max(double(v.loop_at), place + 2.0 * (double(v.turn) - double(was_turn))) : 2.0 * was_turn - place;
+        };
+        moved(v.position); moved(v.place);
+        for (double& tap : v.tap) moved(tap);
+        for (double& tap : v.tap_from) moved(tap);
+        moved(v.hit_at); moved(v.hit_scan); moved(v.hit_last);
+        v.prepared = v.hit_ahead = false;
     }
-    if (streaming && (v.reverse != was_reverse || (v.stretch ? v.place : v.position) != was_at)) stream_from(v);
+    if (above && v.loop) { // round into the loop from its end, as it would come round
+        if (v.stretch) v.place = end - 1;
+        else v.position = end - 1;
+    }
+    const double place = v.stretch ? v.place : v.position;
+    if (streaming && (v.pinned || v.downward(place) != was_down || v.fold(place) != was_at)) stream_from(v);
 }
 
 // A long sample's voice that moved (its region changed under it): its stream again from where it reads, nothing
@@ -429,10 +466,27 @@ void SamplerEngine::reach(Voice& v, const PadSound& sound) {
 void SamplerEngine::stream_from(Voice& v) {
     if (!pager || !v.sample || !v.sample->stream) return;
     end_stream(v);
-    v.capped = false;
-    const uint32_t at = uint32_t(std::max(0.0, v.stretch ? v.place : v.position));
-    v.stream = pager->open(*v.sample->stream, at, v.reverse, float(std::max(v.advance, v.step)), 0);
-    if (v.stream < 0) { v.capped = true; v.head_end = v.reverse ? UINT32_MAX : at; } // nothing safe: it ends
+    v.capped = v.pinned = false;
+    const double place = v.stretch ? v.place : v.position;
+    const uint32_t at = uint32_t(std::max(0.0, v.fold(place)));
+    v.way_back = v.downward(place);
+    v.stream = pager->open(*v.sample->stream, at, v.way_back, float(std::max(v.advance, v.step)), 0);
+    if (v.stream < 0) { v.capped = true; v.head_end = v.way_back ? UINT32_MAX : at; } // nothing safe: it ends
+}
+
+// A long sample's ping-pong loop turned round: a stream the other way from the turn, where the sample is held both ways
+// (stream_holds()). A loop no longer than what is held needs none any more.
+void SamplerEngine::turn_stream(Voice& v, double at) {
+    v.way_back = v.downward(at);
+    if (v.turn < v.loop_at + stream_chunk) { end_stream(v); v.capped = false; v.pinned = true; return; }
+    if (v.stream >= 0 || !v.capped) {
+        end_stream(v);
+        v.stream = pager->open(*v.sample->stream, v.way_back ? v.turn : v.loop_at, v.way_back, float(std::max(v.advance, v.step)));
+        if (v.stream >= 0) { pager->place(v.stream, uint32_t(std::max(0.0, v.fold(at)))); return; }
+        v.capped = true;
+    }
+    v.head_end = v.way_back ? v.turn + 1 - stream_chunk : v.loop_at + stream_chunk;
+    if (!v.waits) { v.waits = v.sample->stream.get(); pager->wait(); }
 }
 
 // A long sample's voice after its block: the pager told where it reads; a loop that came round in it read on from
@@ -440,6 +494,11 @@ void SamplerEngine::stream_from(Voice& v) {
 void SamplerEngine::follow_stream(Voice& v) {
     if (v.pad < 0) return;
     const double at = v.stretch ? v.place : v.position;
+    if (v.pong) {
+        if (v.wrapped || v.downward(at) != v.way_back) turn_stream(v, at);
+        else if (v.stream >= 0) pager->place(v.stream, uint32_t(std::max(0.0, v.fold(at))));
+        return;
+    }
     if (v.loop && v.wrapped) {
         if (v.stream >= 0) pager->restart(v.stream, uint32_t(std::max(0.0, at)));
         else v.head_end = v.reverse ? (v.end > stream_chunk ? v.end - stream_chunk : 0) : std::min(v.loop_at + stream_chunk, v.end);
@@ -460,23 +519,17 @@ void SamplerEngine::begin_stretch(Voice& v, bool live) {
     // Tones: 60 ms windows, half overlapped, for held sounds.
     v.window = v.beats ? std::max(256u, unsigned(dsp::sample_rate() * 15 / (tempo / 10.0))) : unsigned(0.06f * dsp::sample_rate());
     v.hop = v.beats ? v.window : v.window / 2;
-    v.tap_on = {};
-    v.tap_gain = {1, 1, 1, 1};
-    v.since_hop = v.hop; // a tap at once
     if (v.beats) {
+        v.tap_on = {};
+        v.tap_gain = {1, 1, 1, 1};
+        v.since_hop = v.hop; // a tap at once
         if (!live) return;
     } else {
         // Tones reads ahead for hits from here (not in a sample still landing; scan_hits() leaves out loops too short
         // for a hit to stand in, and an instrument zone stops looking once its loop goes round).
         v.hits = !v.grow;
-        v.hit_ahead = false;
-        v.hit_last = v.position;
-        v.hit_before = hit_energy(v, v.l, v.r, std::lround(v.position));
-        v.hit_scan = v.position + (v.reverse ? -64.0 : 64.0);
-        v.prepared = false;
         v.prepare_at = v.hop / 4 + uint32_t((size_t(&v - voices.data()) * 97) % std::max(1u, v.hop / 2));
-        open_tap(v, v.position, v.window / 2); // at full from here: a tap at the top of its window
-        if (!live) { open_tap(v, v.position, 0); v.since_hop = 0; } // at its start, the next fading in under it
+        v.begin_tones(v.position, v.reverse ? -1.0 : 1.0, hit_energy(v, v.l, v.r, std::lround(v.position)), !live);
         return;
     }
     const unsigned t = v.next_tap;
@@ -1103,6 +1156,20 @@ void SamplerEngine::seam(const Voice& v, const float* l, const float* r, double 
         if (!back && at < v.loop_at + x) { into = 1 - (at - v.loop_at) / x; across = at + span; }
         if (back && at >= v.end - x) { into = 1 - ((v.end - 1) - at) / x; across = at - span; }
         break;
+    case 4: { // Quantum: the fade made up, then the end into what comes before the loop point
+        if (at < v.loop_at) return;
+        const float up = float(std::exp2(v.raise * (at - v.loop_at)));
+        out_l *= up; out_r *= up;
+        if (at < v.end - x) return;
+        const float t = float(std::min(1.0, (at - (v.end - x) + 1) / (x + 1)));
+        const float keep = v.equal ? std::cos(t * dsp::pi / 2) : 1 - t;
+        const float down = (v.equal ? std::sin(t * dsp::pi / 2) : t) * float(std::exp2(v.raise * (at - span - v.loop_at)));
+        float ol = 0, orr = 0;
+        other(at - span, ol, orr);
+        out_l = out_l * keep + ol * down;
+        out_r = out_r * keep + orr * down;
+        return;
+    }
     case 3: { // a dip: down to nothing at the seam and up again after the turn
         double gain = 1;
         if (!back) {
@@ -1197,6 +1264,7 @@ bool SamplerEngine::plain_run(const Voice& v, unsigned frames) const {
     // Everywhere it can read this run, with a frame to spare.
     const double travel = double(frames + 1) * v.step;
     const double lo = v.reverse ? v.position - travel : v.position, hi = v.reverse ? v.position : v.position + travel;
+    if (v.pong && (hi + 1 >= v.turn || (v.reverse && lo <= v.loop_at))) return false; // it turns, or is on its way back
     const double edge = edge_frames * v.scale;
     if (v.edge_in && lo - v.start < edge) return false;           // edge_gain() is exactly 1 from here
     if (v.edge_out && (v.end - 1) - hi < edge) return false;
@@ -1325,9 +1393,9 @@ void SamplerEngine::stretch(Voice& v, const float* l, const float* r, float* to_
             v.hits = v.hit_ahead = false; // a zone's held loop: no hits looked for in it
             came_round(v);
         }
-        if (v.hit_ahead && (v.place - v.hit_at) * way >= 0) { cut_on_hit(v); scan_hits(v, l, r); }
+        if (v.hit_ahead && (v.place - v.hit_at) * way >= 0) { v.cut_on_hit(); scan_hits(v, l, r); }
         if (!v.beats && !v.prepared && v.since_hop == v.prepare_at && v.since_hop < v.hop) { // the next tap's start, ahead
-            int playing = playing_tap(v);
+            int playing = v.playing_tap();
             if (playing >= 0) {
                 const unsigned t = unsigned(playing);
                 const uint32_t left = v.hop - v.since_hop;
@@ -1344,12 +1412,12 @@ void SamplerEngine::stretch(Voice& v, const float* l, const float* r, float* to_
             } else {
                 double at = v.place;
                 if (v.prepared) at = v.next_start;
-                else if (int playing = playing_tap(v); playing >= 0) {
+                else if (int playing = v.playing_tap(); playing >= 0) {
                     scan_hits(v, l, r);
                     at = align(v, l, r, v.tap[unsigned(playing)], v.tap_age[unsigned(playing)], v.place);
                 }
                 v.prepared = false;
-                open_tap(v, at, 0);
+                v.open_tap(at, 0);
             }
         }
         ++v.since_hop;
@@ -1379,35 +1447,22 @@ void SamplerEngine::stretch(Voice& v, const float* l, const float* r, float* to_
                 float s = std::sin(dsp::pi * float(v.tap_age[t]) / float(v.window));
                 w = s * s;
             }
-            if (!v.beats) {
-                if (v.tap_gain[t] < 1.0f) { // cut by a hit: out over the edge
-                    v.tap_gain[t] -= 1.0f / edge;
-                    if (v.tap_gain[t] <= 0.0f) { v.tap_on[t] = false; continue; }
-                    w *= v.tap_gain[t];
-                }
-                if (v.hit_ahead && (v.hit_at - v.tap_from[t]) * way > 0) { // the hit ahead is the place's to start, not this tap's
-                    const double gap = (v.hit_at - (pad_loop ? same_lap(v, at) : at)) * way;
-                    if (gap <= 0) { v.tap_on[t] = false; continue; }
-                    if (gap < edge) w *= float(gap / edge);
-                }
-            }
+            if (!v.beats && !v.hit_weight(t, way, w, [&] { return pad_loop ? same_lap(v, at) : at; })) continue;
             if (v.edge_in || v.edge_out) w *= edge_gain(v, at); // a tap reaching the region's edge fades too
             unsigned i = unsigned(at);
             float frac = float(at - i);
             auto after = [&](unsigned n) { return n + 1 < v.end ? n + 1 : pad_loop ? v.loop_at : v.end - 1; }; // a loop's seam read across
-            unsigned j = after(i);
+            unsigned j = v.fold(after(i));
             float tl, tr;
             if (v.beats) {
+                i = v.fold(i);
                 tl = l[i] + (l[j] - l[i]) * frac; tr = r[i] + (r[j] - r[i]) * frac;
             } else if (v.step > 1.0) { // Tones read faster than a frame a frame: band-limited, so nothing above folds back
                 band_read(v, l, r, at, pad_loop, tl, tr);
             } else { // Tones: a cubic (Hermite) read through four frames, clean of linear reading's dulled, folded top
-                const unsigned h = i > 0 ? i - 1 : i, k = after(j);
-                auto cubic = [frac](float a, float b, float c, float d) {
-                    const float c1 = 0.5f * (c - a), c2 = a - 2.5f * b + 2.0f * c - 0.5f * d, c3 = 0.5f * (d - a) + 1.5f * (b - c);
-                    return ((c3 * frac + c2) * frac + c1) * frac + b;
-                };
-                tl = cubic(l[h], l[i], l[j], l[k]); tr = cubic(r[h], r[i], r[j], r[k]);
+                const unsigned h = v.fold(i > 0 ? i - 1 : i), k = v.fold(after(after(i)));
+                i = v.fold(i);
+                tl = tones_cubic(frac, l[h], l[i], l[j], l[k]); tr = tones_cubic(frac, r[h], r[i], r[j], r[k]);
             }
             if (pad_loop && v.xfade_kind) seam(v, l, r, at, tl, tr);
             sum_l += tl * w;
@@ -1435,78 +1490,19 @@ const float* SamplerEngine::tones_table(uint32_t window) {
     return tones_weights.data();
 }
 
-// Tones' next tap (WSOLA). Within align_seconds of where it would start, the start whose read (at the pad's pitch) is
-// most like what the playing tap reads over the frames they overlap, so the two windows add in phase instead of
-// beating. Hits (scan_hits) are read once each, on time.
+// Tones' next tap (TonesTaps::align()), its frames read round a pad's loop, silence outside the region.
 double SamplerEngine::align(const Voice& v, const float* l, const float* r, double from, uint32_t age, double natural) {
-    if (age >= v.window) return natural;
-    AlignScratch& s = *aligning;
     const double way = v.reverse ? -1.0 : 1.0;
     const bool pad_loop = !v.zone && v.loop && v.end > v.loop_at;
     const long first = long(v.start), last = long(v.end) - 1;
-    auto mono = [&](long n) { // frame n as a tap reads it: round a pad's loop, silence outside the region
+    auto mono = [&](long n) {
         if (pad_loop) n = long(loop_place(v, double(n)));
-        return n < first || n >= last ? 0.0f : 0.5f * (l[n] + r[n]);
+        if (n < first || n >= last) return 0.0f;
+        n = v.fold(n);
+        return 0.5f * (l[n] + r[n]);
     };
-    const unsigned overlap = v.window - age;
-    const double reach = double(overlap) * v.step; // what the playing tap reads before it is gone
-    // A hit ahead that a tap from here would read: it starts as far back as it needs to reach the hit as the place
-    // does (a pitch up re-reads what came before it; a pitch down starts nearer). None reads the last hit again.
-    double target = natural;
-    bool to_hit = false;
-    if (v.hit_ahead && v.advance > 1e-6) {
-        const double ahead = (v.hit_at - natural) * way;
-        if (ahead > 0 && ahead < double(v.window) * v.step) { target = v.hit_at - way * ahead * v.step / v.advance; to_hit = true; }
-    }
-    if (v.hits && (target - v.hit_last) * way < 64) target = v.hit_last + way * 64;
-    // The playing tap's read over the overlap, a point every 8 output frames.
-    const unsigned points = std::min<unsigned>(unsigned(s.ref.size()), overlap / 8);
-    if (points < 16) return natural;
-    const double gap = reach / points; // input frames between points
-    if (gap <= 1e-6) return natural;
-    float heard = 0;
-    for (unsigned k = 0; k < points; ++k) { s.ref[k] = mono(std::lround(from + way * k * gap)); heard += s.ref[k] * s.ref[k]; }
-    if (heard < 1e-8f) return natural;
-    auto allowed = [&](long q) {
-        if (v.hits && (double(q) - v.hit_last) * way < 64) return false;        // the last hit's start is not read again
-        if (to_hit && (double(q) - target) * way > 0) return false;             // nor does it reach the next hit early
-        return pad_loop || (q >= first && q < last);
-    };
-    // Coarse: starts `gap` apart across the search, read off one grid of points (span), so each candidate is a plain
-    // run of it; every `skip`th, so they are 4 or more frames apart.
-    const double search = align_seconds * dsp::model_rate * v.scale;
-    const unsigned across = unsigned(2 * search / gap) + 1, skip = std::max(1u, unsigned(std::ceil(4.0 / gap)));
-    if (across + points > s.span.size()) return natural;
-    const double grid0 = target - way * search;
-    for (unsigned n = 0; n < across + points; ++n) s.span[n] = mono(std::lround(grid0 + way * n * gap));
-    auto dot = [&](const float* x, float& energy) {
-        float c0 = 0, c1 = 0, e0 = 1e-9f, e1 = 0;
-        unsigned k = 0;
-        for (; k + 1 < points; k += 2) { c0 += x[k] * s.ref[k]; c1 += x[k + 1] * s.ref[k + 1]; e0 += x[k] * x[k]; e1 += x[k + 1] * x[k + 1]; }
-        if (k < points) { c0 += x[k] * s.ref[k]; e0 += x[k] * x[k]; }
-        energy = e0 + e1;
-        return c0 + c1;
-    };
-    long best = std::lround(target);
-    float best_score = -1e30f;
-    for (unsigned c = 0; c < across; c += skip) {
-        const long q = std::lround(grid0 + way * c * gap);
-        if (!allowed(q)) continue;
-        float e;
-        const float sc = dot(s.span.data() + c, e) / std::sqrt(e);
-        if (sc > best_score) { best_score = sc; best = q; }
-    }
-    if (best_score <= -1e29f) return allowed(std::lround(target)) ? target : natural;
-    // Fine: each frame either side of the coarse pick, its points read where they fall.
-    const long coarse = best, reach_fine = long(std::ceil(skip * gap));
-    for (long q = coarse - reach_fine; q <= coarse + reach_fine; ++q) {
-        if (q == coarse || !allowed(q)) continue;
-        for (unsigned k = 0; k < points; ++k) s.span[k] = mono(q + std::lround(way * k * gap));
-        float e;
-        const float sc = dot(s.span.data(), e) / std::sqrt(e);
-        if (sc > best_score) { best_score = sc; best = q; }
-    }
-    return target + double(best - std::lround(target));
+    auto inside = [&](long q) { return pad_loop || (q >= first && q < last); };
+    return v.align(*aligning, from, age, natural, v.step, v.advance, way, TonesTaps::align_seconds * dsp::model_rate * v.scale, mono, inside);
 }
 
 // Tones: frames from `at` its way, 64 of them inside the region, their mono level added up.
@@ -1518,21 +1514,22 @@ float SamplerEngine::hit_energy(const Voice& v, const float* l, const float* r, 
         long n = at + dir * i;
         if (pad_loop) n = long(loop_place(v, double(n)));
         if (n < long(v.start) || n >= long(v.end)) break;
+        n = v.fold(n);
         e += 0.5f * std::fabs(l[n] + r[n]);
     }
     return e;
 }
 
-// Tones: reads on from `hit_scan`, 64 frames at a time, until a hit (a stretch four times the level of recent peaks,
-// not quiet, 30 ms or more after the last) or as far as a tap from the next hop could read.
+// Tones: reads ahead for the next hit (TonesTaps::scan_hits()), as far as a tap from the next hop could read.
 void SamplerEngine::scan_hits(Voice& v, const float* l, const float* r) {
     if (!v.hits || v.hit_ahead) return;
+    if (v.pong && (v.stream >= 0 || v.capped)) { v.hits = false; return; } // read ahead from the card one way only
     const double way = v.reverse ? -1.0 : 1.0;
     const bool pad_loop = !v.zone && v.loop && v.end > v.loop_at;
     // A loop shorter than two windows' read has no room for a hit to stand in.
     if (pad_loop && double(v.end - v.loop_at) < 2.0 * double(v.window) * std::max(v.step, 1.0)) { v.hits = false; return; }
     const double horizon = v.place + way * (double(v.window) * v.step + double(v.hop) * v.advance + 128);
-    const double spacing = 0.03 * dsp::model_rate * v.scale;
+    const double spacing = TonesTaps::hit_seconds * dsp::model_rate * v.scale;
     // A zone read from the card: only as far as is pinned (admit()'s limit), the rest when it lands.
     double ready_to = v.reverse ? -1e18 : 1e18;
     if (v.stream >= 0 || v.capped) {
@@ -1540,26 +1537,8 @@ void SamplerEngine::scan_hits(Voice& v, const float* l, const float* r) {
         if (v.reverse) ready_to = limit == UINT32_MAX ? 1e18 : double(limit) + 64;
         else ready_to = double(limit) - 64;
     }
-    while ((horizon - v.hit_scan) * way > 0 && (ready_to - v.hit_scan) * way > 0 && (pad_loop || (v.hit_scan >= v.start && v.hit_scan < v.end))) {
-        const float e = hit_energy(v, l, r, std::lround(v.hit_scan));
-        const bool hit = e > 4.0f * v.hit_before && e > 64 * 0.02f && (v.hit_scan - v.hit_last) * way >= spacing;
-        v.hit_before = std::max(e, v.hit_before * 0.97f); // the level it rises from: recent peaks, slowly let go
-        if (hit) { v.hit_at = v.hit_scan; v.hit_ahead = true; v.hit_scan += way * 64; return; }
-        v.hit_scan += way * 64;
-    }
-}
-
-// Tones: the place reached the hit ahead. The taps playing fade out over the edge; two start on the hit, one at the
-// top of its window and the next fading in under it, as a voice starts.
-void SamplerEngine::cut_on_hit(Voice& v) {
-    for (unsigned t = 0; t < 4; ++t)
-        if (v.tap_on[t] && v.tap_gain[t] >= 1.0f) v.tap_gain[t] = 0.999f;
-    open_tap(v, v.hit_at, v.window / 2);
-    open_tap(v, v.hit_at, 0);
-    v.since_hop = 0;
-    v.prepared = false;
-    v.hit_last = v.hit_at;
-    v.hit_ahead = false;
+    v.scan_hits(way, horizon, ready_to, spacing, [&](long at) { return hit_energy(v, l, r, at); },
+                [&](double at) { return pad_loop || (at >= v.start && at < v.end); });
 }
 
 // Tones on a kit pad's loop: a place in the loop's frames. Past the end it goes round to the loop point; before the
@@ -1581,112 +1560,16 @@ double SamplerEngine::same_lap(const Voice& v, double at) {
     return at;
 }
 
-namespace {
-// A Kaiser-windowed sinc (beta 7), eight zero crossings either side, 256 points between crossings: Tones' reads
-// faster than a frame a frame, its crossings spread by the speed so the band ends below the output's half rate.
-struct BandKernel {
-    static constexpr int half = 8, per = 256;
-    std::array<float, (half + 2) * per> weights {}; // zeros past the last crossing, so a read never checks its end
-    BandKernel() {
-        auto bessel = [](double x) { double sum = 1, term = 1; for (int k = 1; k < 32; ++k) { term *= (x / (2 * k)) * (x / (2 * k)); sum += term; } return sum; };
-        const double beta = 7.0, norm = bessel(beta);
-        for (int i = 0; i < half * per; ++i) {
-            const double x = double(i) / per, ratio = x / half;
-            const double window = bessel(beta * std::sqrt(1 - ratio * ratio)) / norm;
-            const double sinc = i == 0 ? 1.0 : std::sin(dsp::pi * x) / (dsp::pi * x);
-            weights[size_t(i)] = float(window * sinc);
-        }
-    }
-    float at(float x) const { // x in crossings, |x| < half + 1
-        const float place = std::fabs(x) * float(per);
-        const int i = int(place);
-        const float f = place - float(i);
-        return weights[size_t(i)] + (weights[size_t(i) + 1] - weights[size_t(i)]) * f;
-    }
-};
-const BandKernel band_kernel; // built at start-up, not on the audio thread
-}
-
-// Tones: the sound at `at` read through band_kernel spread to the speed (at most 4x): two rows of the voice's table,
-// for the places either side of where it reads, blended.
+// Tones: the sound at `at`, band-limited for the voice's speed (BandRows), round a loop's ends and up to the file's.
 void SamplerEngine::band_read(const Voice& v, const float* l, const float* r, double at, bool pad_loop, float& out_l, float& out_r) {
     BandRows& rows = (*band_rows)[size_t(&v - voices.data())];
-    const double speed = std::min(v.step, 4.0);
-    if (std::fabs(speed - rows.step) > speed * 0.005) { // its table, for this speed
-        const double band = 0.9 / speed; // where the kernel's crossings fall, in input frames
-        rows.step = speed;
-        rows.half = int(std::ceil(BandKernel::half / band));
-        rows.count = (2 * rows.half + 3) / 4 * 4; // whole fours (NEON), the last weights 0
-        for (int p = 0; p <= 32; ++p) {
-            float* row = rows.weights.data() + size_t(p) * size_t(rows.count);
-            const double place = p / 32.0;
-            double sum = 0;
-            for (int k = 0; k < rows.count; ++k) {
-                row[k] = k < 2 * rows.half ? band_kernel.at(float((k - rows.half + 1 - place) * band)) : 0.0f;
-                sum += row[k];
-            }
-            const float scale = sum > 1e-9 ? float(1.0 / sum) : 0.0f;
-            for (int k = 0; k < rows.count; ++k) row[k] *= scale;
-        }
-    }
-    const long i = long(std::floor(at));
-    const float where = float(at - double(i)) * 32.0f;
-    const int p = std::min(int(where), 31);
-    const float blend = where - float(p);
-    const float* a = rows.weights.data() + size_t(p) * size_t(rows.count);
-    const float* b = a + rows.count;
-    const long first = i - rows.half + 1, last = first + rows.count - 1;
+    rows.tune(v.step);
     const long top = long(v.total ? v.total : v.end) - 1;
-    float sum_l = 0, sum_r = 0;
-    if (first >= 0 && last <= top && !(pad_loop && (last >= long(v.end) || (first < long(v.loop_at) && (v.turned || v.reverse))))) {
-        const float* pl = l + first;
-        const float* pr = r + first;
-#if defined(__ARM_NEON)
-        float32x4_t to_l = vdupq_n_f32(0.0f), to_r = vdupq_n_f32(0.0f);
-        const float32x4_t by = vdupq_n_f32(blend);
-        for (int k = 0; k < rows.count; k += 4) { // the usual case: every frame there, in a row, four at a time
-            const float32x4_t wa = vld1q_f32(a + k);
-            const float32x4_t w = vfmaq_f32(wa, vsubq_f32(vld1q_f32(b + k), wa), by);
-            to_l = vfmaq_f32(to_l, vld1q_f32(pl + k), w);
-            to_r = vfmaq_f32(to_r, vld1q_f32(pr + k), w);
-        }
-        sum_l = vaddvq_f32(to_l); sum_r = vaddvq_f32(to_r);
-#else
-        float l4[4] {}, r4[4] {};
-        for (int k = 0; k < rows.count; k += 4) // the usual case: every frame there, in a row
-            for (int j = 0; j < 4; ++j) {
-                const float w = a[k + j] + (b[k + j] - a[k + j]) * blend;
-                l4[j] += pl[k + j] * w; r4[j] += pr[k + j] * w;
-            }
-        sum_l = (l4[0] + l4[1]) + (l4[2] + l4[3]); sum_r = (r4[0] + r4[1]) + (r4[2] + r4[3]);
-#endif
-    } else {
-        for (int k = 0; k < rows.count; ++k) { // round a loop's ends, or at the file's
-            const float w = a[k] + (b[k] - a[k]) * blend;
-            long m = first + k;
-            if (pad_loop) m = long(loop_place(v, double(m)));
-            m = std::clamp(m, 0L, top);
-            sum_l += l[m] * w; sum_r += r[m] * w;
-        }
-    }
-    out_l = sum_l; out_r = sum_r;
-}
-
-// Tones: the tap the next one overlaps: the youngest at full (-1 none).
-int SamplerEngine::playing_tap(const Voice& v) {
-    int playing = -1;
-    for (unsigned t = 0; t < 4; ++t)
-        if (v.tap_on[t] && v.tap_gain[t] >= 1.0f && (playing < 0 || v.tap_age[t] < v.tap_age[unsigned(playing)])) playing = int(t);
-    return playing;
-}
-
-// Tones: a tap from `at`, `age` into its window, in a free slot, else the oldest's.
-unsigned SamplerEngine::open_tap(Voice& v, double at, uint32_t age) {
-    unsigned pick = 4;
-    for (unsigned t = 0; t < 4 && pick == 4; ++t) if (!v.tap_on[t]) pick = t;
-    if (pick == 4) { pick = 0; for (unsigned t = 1; t < 4; ++t) if (v.tap_age[t] > v.tap_age[pick]) pick = t; }
-    v.tap[pick] = v.tap_from[pick] = at; v.tap_age[pick] = age; v.tap_on[pick] = true; v.tap_gain[pick] = 1.0f;
-    return pick;
+    auto in_row = [&](long first, long last) {
+        return first >= 0 && last <= (v.pong ? long(v.turn) : top) && !(pad_loop && (last >= long(v.end) || (first < long(v.loop_at) && (v.turned || v.reverse))));
+    };
+    auto place = [&](long n) { return std::clamp(pad_loop ? v.fold(long(loop_place(v, double(n)))) : n, 0L, top); };
+    rows.read(l, r, at, in_row, place, out_l, out_r);
 }
 
 // A zone's loop went round: a loop held whole needs no stream any more; a longer one starts a new run.
@@ -1730,19 +1613,19 @@ void SamplerEngine::pass(Voice& v, unsigned frames) {
 // then: a gap on the audio, in time, never a wait on the card.
 bool SamplerEngine::admit(Voice& v, unsigned frames) {
     if (v.stream < 0 && !v.capped) { v.duck_to = 1; v.played = true; return true; }
-    const double at = v.stretch ? v.place : v.position;
+    const double place = v.stretch ? v.place : v.position, at = v.fold(place);
     const double speed = v.stretch ? std::max(v.advance, v.step) : v.step;
-    const double extra = (v.stretch ? v.window * v.step + align_seconds * dsp::model_rate * v.scale + 40.0 : 0.0) + 2.0;
+    const double extra = (v.stretch ? v.window * v.step + TonesTaps::align_seconds * dsp::model_rate * v.scale + 40.0 : 0.0) + 2.0;
     const double one = frames * speed + extra, two = 2.0 * frames * speed + extra;
     const uint32_t limit = v.stream >= 0 ? pager->limit(v.stream) : v.head_end;
     bool enough = false, plenty = false;
-    if (v.reverse) {
-        const bool all = limit != UINT32_MAX && limit <= v.start; // pinned down to where it ends
+    if (v.downward(place)) {
+        const bool all = limit != UINT32_MAX && limit <= (v.pong ? v.loop_at : v.start); // pinned down to where it ends
         enough = all || (limit != UINT32_MAX && at - one >= limit);
         plenty = all || (limit != UINT32_MAX && at - two >= limit);
     } else {
         const bool round = v.loop && (!v.loop_held || v.held);
-        const bool all = limit >= (round ? v.loop_hi : v.end);
+        const bool all = limit >= (v.pong ? v.file_end() : round ? v.loop_hi : v.end);
         enough = all || at + one < limit;
         plenty = all || at + two < limit;
     }
@@ -1768,11 +1651,11 @@ bool SamplerEngine::admit(Voice& v, unsigned frames) {
 bool SamplerEngine::admit_grown(Voice& v, unsigned frames) {
     const bool cut = v.grow->cut.load(std::memory_order_acquire); // first: what it reads below is then all that comes
     const uint32_t limit = v.grow->frames.load(std::memory_order_acquire);
-    bool enough = limit >= v.end, plenty = enough;
+    bool enough = limit >= v.file_end(), plenty = enough;
     if (!enough && !v.reverse && !v.loop && !v.xfade_kind) {
         const double at = v.stretch ? v.place : v.position;
         const double speed = v.stretch ? std::max(v.advance, v.step) : v.step;
-        const double extra = (v.stretch ? v.window * v.step + align_seconds * dsp::model_rate * v.scale + 40.0 : 0.0) + 2.0;
+        const double extra = (v.stretch ? v.window * v.step + TonesTaps::align_seconds * dsp::model_rate * v.scale + 40.0 : 0.0) + 2.0;
         enough = at + frames * speed + extra < limit;
         plenty = at + 2.0 * frames * speed + extra < limit;
     }
@@ -2055,6 +1938,7 @@ void SamplerEngine::render_stereo(float* left, float* right, unsigned frames) {
             unsigned i = unsigned(v.position);
             float frac = float(v.position - i);
             unsigned j = i + 1 < v.end ? i + 1 : v.loop ? v.loop_at : v.end - 1;
+            if (v.pong) { i = v.fold(i); j = v.fold(j); }
             glide(v);
             float a = v.env.next(v.shape) * v.gain * v.fade;
             if (v.edge_in || v.edge_out) a *= edge_gain(v, v.position);
@@ -2132,10 +2016,9 @@ void SamplerEngine::taps(TrackTaps& out) const {
         VoiceTap& t = out.voice[i];
         t = VoiceTap {};
         t.serial = v.age; t.pad = int16_t(v.pad); t.slot = v.slot;
-        t.from = v.start; t.to = v.zone && v.loop ? v.loop_hi : v.end;
+        t.from = v.start; t.to = v.zone && v.loop ? v.loop_hi : v.file_end();
         t.loop_at = v.loop ? v.loop_at : v.start;
         t.age = v.sounded;
-        const double way = v.reverse ? -1.0 : 1.0;
         uint8_t flags = 0;
         if (v.cloud) { // where the grains come from (spawn's centre), and how fast Scan carries it
             double span = v.zone ? std::min(v.end - v.start, stream_chunk) : v.end - v.start;
@@ -2145,8 +2028,13 @@ void SamplerEngine::taps(TrackTaps& out) const {
             t.at = uint32_t(at); t.step = float((own.cloud_scan - 50) / 50.0 * v.step);
             t.to = v.start + uint32_t(span);
             flags |= tap::Cloud;
-        } else if (v.stretch) { t.at = uint32_t(std::max(0.0, v.place)); t.step = float(way * v.advance); flags |= tap::Stretch; }
-        else { t.at = uint32_t(std::max(0.0, v.position)); t.step = float(way * v.step); }
+        } else {
+            const double place = v.stretch ? v.place : v.position;
+            t.at = uint32_t(std::max(0.0, v.fold(place)));
+            t.step = float((v.downward(place) ? -1.0 : 1.0) * (v.stretch ? v.advance : v.step));
+            if (v.stretch) flags |= tap::Stretch;
+            t.pong = !v.pong ? 0 : v.reverse ? 2 : 1;
+        }
         float level = v.env.level * v.fade;
         if (v.tail > 0) level *= std::min(1.0f, frames_left(v, v.stretch ? v.place : v.position, v.stretch ? v.advance : v.step) / v.tail);
         t.level = std::clamp(level, 0.0f, 1.0f);

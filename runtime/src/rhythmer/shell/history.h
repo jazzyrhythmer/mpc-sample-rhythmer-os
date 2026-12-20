@@ -4,6 +4,7 @@
 #include "rhythmer/model/jam_log.h"
 #include "rhythmer/model/project.h"
 #include "rhythmer/shell/chop.h"
+#include "rhythmer/shell/notice.h"
 #include <deque>
 #include <memory>
 #include <string>
@@ -78,6 +79,12 @@ struct MixState {
         for (unsigned n = 0; n < strip_channels; ++n) if (!same_strip(strips[n], o.strips[n])) return false;
         return true;
     }
+};
+// The mixer's buses and submixes, for a kit loaded with the ones its pads use (issue 109): their effects, strips,
+// levels and names. Mutes and solos are performance, as in MixState.
+struct MixEffects {
+    std::array<Bus, bus_count> buses {};
+    std::array<Submix, sub_count> subs {};
 };
 // A track's name and whether it is one of its own (Tracks, Shift + Push): nothing else of the track changes with it.
 struct TrackName {
@@ -164,6 +171,15 @@ struct PluginSwap {
     std::vector<uint8_t> state_before, state_after;
 };
 
+// A plug-in an edit let go of (an effect erased, a track or a kit pad cleared): its entry, the plug-in it named and its
+// state as last heard (Context::keep_let_go). Undo opens it again with that state (Context::undo, PluginRack::restore)
+// while the entry still names the same plug-in; redo takes the state again first.
+struct KeptPlugin {
+    uint8_t entry = 0;
+    PluginRef ref;
+    std::vector<uint8_t> state;
+};
+
 // A sequence: its name, tempo and colour, and what it keeps for each track (model/scene_links.h): CAPTURE and ERASE
 // on Sequences.
 struct SceneState {
@@ -189,6 +205,7 @@ struct Edit {
     std::unique_ptr<Pattern> pattern_before, pattern_after;
     int16_t pattern_was = -1;     // the track's pattern before the edit made `pattern` the one it plays (Chop's TO PADS), or -1
     std::unique_ptr<Song> song_before, song_after;       // a take into the song
+    int16_t song_from = -1, song_to = -1; // a section placed on Song (issue 129): the cursor before and after, or -1
     std::unique_ptr<TrackMotion> motion_before, motion_after; // a track's patterns' motion (an effect moved or removed)
     std::unique_ptr<TrackState> track_before, track_after; // a track copied onto this one (`track`)
     int8_t swap_a = -1, swap_b = -1; // a track move: the two that traded places; undo and redo trade them again
@@ -202,7 +219,9 @@ struct Edit {
     // (`track`), the master's effects, Chop's slices.
     int16_t chain = -1;
     std::unique_ptr<Chain> chain_before, chain_after;
+    std::unique_ptr<NoteFxChain> note_fx_before, note_fx_after; // a track's MIDI FX (`track`)
     std::unique_ptr<MixState> mix_before, mix_after;
+    std::unique_ptr<MixEffects> effects_before, effects_after; // a kit loaded with its send effects (issue 109)
     std::unique_ptr<SoundState> sound_before, sound_after;
     std::unique_ptr<TrackName> name_before, name_after; // a track named (`track`)
     int16_t colour_before = -1, colour_after = -1;        // a track's colour picked (`track`, issue 69): Track::colour
@@ -210,10 +229,36 @@ struct Edit {
     std::unique_ptr<ChopState> chop_before, chop_after;
     std::unique_ptr<TempoState> tempo_before, tempo_after; // the wheel, K1, B1 / B3, Minus / Plus and Tap Tempo
     std::unique_ptr<PluginSwap> plugin; // a plug-in replaced (its track's name and pads in track_before / after)
+    std::vector<KeptPlugin> kept_plugins; // plug-ins the edit let go of, each with its state (Context::keep_let_go)
+    std::vector<SceneState> arranged_before, arranged_after;
     std::unique_ptr<SceneState> scene_before, scene_after; // a sequence kept or cleared
     std::unique_ptr<JamList> jams_before, jams_after;      // a jam deleted (JAMS' ERASE)
     size_t bytes = 0;                                      // what it holds, as History counted it when kept (edit_bytes)
 };
+
+// Every clip as an edit keeps it.
+template <class F> void edit_patterns(Edit& e, F&& f) {
+    for (auto* p : {e.pattern_before.get(), e.pattern_after.get()}) if (p) f(*p);
+    for (auto* t : {e.track_before.get(), e.track_after.get()}) if (t) for (auto& p : t->patterns) f(p);
+    for (auto* list : {&e.column_before, &e.column_after}) for (auto& one : *list) f(one.second);
+    for (auto* list : {&e.patterns_before, &e.patterns_after}) for (auto& one : *list) f(one.value);
+}
+
+// A preset loaded into a plug-in (shell/plugin_jobs.cpp): one undo step, kept as a plug-in replace keeps one, with the
+// same plug-in on both sides: the entry with the preset's name before and after, and the plug-in's state before the
+// load. Undo opens the plug-in again with that state (Context::swap_plugin), edits made by hand included.
+inline Edit preset_edit(const std::string& preset, unsigned track, unsigned entry, const PluginRef& before, const PluginRef& after,
+                        std::vector<uint8_t> state) {
+    Edit e;
+    e.what = "Load preset " + notice_name(preset); // the name one word in Undo's notice (shell/notice.h)
+    e.track = uint8_t(track % track_count);
+    e.plugin = std::make_unique<PluginSwap>();
+    e.plugin->entry = uint8_t(entry % max_plugins);
+    e.plugin->before = before;
+    e.plugin->after = after;
+    e.plugin->state_before = std::move(state);
+    return e;
+}
 
 // The memory an edit holds: itself and the copies it keeps, their notes, Motion and plug-in states included. Counted
 // once, when it is kept (a take that grows its edit afterwards is not counted again).
@@ -229,6 +274,7 @@ inline size_t edit_bytes(const Edit& e) {
         if (t) { n += sizeof(TrackState); for (const auto& p : t->patterns) n += pattern_bytes(p) - sizeof(Pattern); }
     for (const auto* list : {&e.column_before, &e.column_after}) for (const auto& c : *list) n += sizeof(c) + pattern_bytes(c.second);
     for (const auto* list : {&e.patterns_before, &e.patterns_after}) for (const auto& c : *list) n += sizeof(c) + pattern_bytes(c.value);
+    n += (e.arranged_before.size()+e.arranged_after.size()) * sizeof(SceneState);
     if (e.song_before) n += sizeof(Song);
     if (e.song_after) n += sizeof(Song);
     for (const auto* m : {e.motion_before.get(), e.motion_after.get()})
@@ -237,7 +283,10 @@ inline size_t edit_bytes(const Edit& e) {
        + (e.mix_after ? sizeof(MixState) : 0) + (e.sound_before ? sizeof(SoundState) : 0) + (e.sound_after ? sizeof(SoundState) : 0)
        + (e.master_before ? sizeof(MasterState) : 0) + (e.master_after ? sizeof(MasterState) : 0)
        + (e.chop_before ? sizeof(ChopState) : 0) + (e.chop_after ? sizeof(ChopState) : 0);
+    n += (e.note_fx_before ? sizeof(NoteFxChain) : 0) + (e.note_fx_after ? sizeof(NoteFxChain) : 0);
+    n += (e.effects_before ? sizeof(MixEffects) : 0) + (e.effects_after ? sizeof(MixEffects) : 0);
     if (e.plugin) n += sizeof(PluginSwap) + e.plugin->state_before.size() + e.plugin->state_after.size();
+    for (const auto& k : e.kept_plugins) n += sizeof(KeptPlugin) + k.state.size();
     for (const auto* j : {e.jams_before.get(), e.jams_after.get()})
         if (j) for (const auto& log : j->jams) n += sizeof(log) + log.bars.size() * sizeof(JamBar);
     return n;
@@ -251,9 +300,10 @@ public:
     // Freeze plan F2c: asked before an edit is kept; false: it is not (the owner put back what it changed).
     bool (*gate)(void* owner, Edit& edit) = nullptr;
     void* gate_owner = nullptr;
-    void push(Edit&& edit) {
+    // False: the gate refused it, and what it changed is as it was.
+    bool push(Edit&& edit) {
         ++pushes;
-        if (gate && !gate(gate_owner, edit)) return;
+        if (gate && !gate(gate_owner, edit)) return false;
         edit.at = clock ? *clock : 0;
         edit.bytes = edit_bytes(edit);
         for (const auto& e : redo_) bytes_ -= e.bytes;
@@ -261,10 +311,19 @@ public:
         bytes_ += edit.bytes;
         undo_.push_back(std::move(edit));
         while (undo_.size() > depth || (bytes_ > budget && undo_.size() > 1)) { bytes_ -= undo_.front().bytes; undo_.pop_front(); }
+        return true;
     }
     // The edit to take back (or do again), moved to the other list; nullptr when there is none.
     Edit* undo() { return step(undo_, redo_); }
     Edit* redo() { return step(redo_, undo_); }
+    // The newest edit took on `more` bytes after it was kept (a plug-in's state, Context::keep_let_go): counted, and
+    // the oldest steps go while the budget is passed (the newest always stays).
+    void grew(size_t more) {
+        if (undo_.empty()) return;
+        undo_.back().bytes += more;
+        bytes_ += more;
+        while (bytes_ > budget && undo_.size() > 1) { bytes_ -= undo_.front().bytes; undo_.pop_front(); }
+    }
     bool can_undo() const { return !undo_.empty(); }
     bool can_redo() const { return !redo_.empty(); }
     void clear() { undo_.clear(); redo_.clear(); bytes_ = 0; }
@@ -276,6 +335,7 @@ public:
     Edit* upcoming() { return redo_.empty() ? nullptr : &redo_.back(); }
     // Every edit kept, to undo and to redo (roadmap P3: which sample slots they could bring back).
     template <typename F> void each(F&& f) const { for (const auto& e : undo_) f(e); for (const auto& e : redo_) f(e); }
+    template <typename F> void change(F&& f) { for (auto& e : undo_) f(e); for (auto& e : redo_) f(e); } // a take's file that came in later (shell/song_take.h)
     unsigned pushes = 0; // edits kept so far: a press that kept its own edit is not kept twice (shell/undo_scope.h)
     const uint32_t* clock = nullptr; // the shell's clock (ms, Context::now): each edit's `at`
     // The undo list (shell/history_list.h): the steps undone, the next redo last, and the steps done, the newest last.

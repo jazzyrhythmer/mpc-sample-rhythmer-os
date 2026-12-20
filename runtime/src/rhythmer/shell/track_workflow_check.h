@@ -218,7 +218,7 @@ inline int track_workflow_check() {
     TRACK_CHECK(c.ui.track==4 && c.project.tracks[4].engine==EngineKind::Midi && c.project.tracks[5].engine==EngineKind::Sampler,"async kit target captured");
     BankFile bank;bank.pads[0].sample=0;std::strcpy(bank.samples[0].path,"Samples/workflow.wav");
     c.project.tracks[7]=Track{};c.project.tracks[7].engine=EngineKind::Sampler;c.project.tracks[7].bank=1;
-    c.bank_target=7;c.bank_target_bank=3;c.load_bank(bank,"ASYNC BANK");
+    c.bank_target=7;c.bank_target_bank=3;c.load_bank(bank,"ASYNC BANK",c.track().bank);
     TRACK_CHECK(c.ui.track==4 && c.project.tracks[7].pads[48].used() && !c.project.tracks[7].pads[16].used(),"async bank retains original track AND bank");
     c.kit_target=4;c.bank_target=4;auto restored=std::make_unique<TrackState>(track_state(c,4));restore_track(c,4,*restored);
     TRACK_CHECK(c.kit_target==-2 && c.bank_target==-2,"whole-track undo/replacement invalidates late loads");
@@ -240,9 +240,9 @@ inline int track_workflow_check() {
                 c.ui.presets_cursor=uint16_t(rows.size()-1);plugin_presets_page.wheel(c,1);TRACK_CHECK(c.ui.presets_cursor==0,"preset list last to first");
                 plugin_presets_page.wheel(c,-1);TRACK_CHECK(c.ui.presets_cursor==rows.size()-1,"preset list first to last");
             }
-            c.open(PageId::Stage);c.ui.preset_due=1;c.ui.presets_entry=c.track().plugin;c.ui.presets_cursor=uint16_t(programs.list.size()-1);
-            c.plugin_preset_turn(1);TRACK_CHECK(c.ui.presets_cursor==0,"main preset turn last to first");
-            c.plugin_preset_turn(-1);TRACK_CHECK(c.ui.presets_cursor==programs.list.size()-1,"main preset turn first to last");c.ui.preset_due=0;
+            const auto browser_row=c.ui.presets_cursor;c.open(PageId::Stage);c.ui.preset_due=1;c.ui.pending_entry=c.track().plugin;c.ui.pending_program=uint16_t(programs.list.size()-1);
+            c.plugin_preset_turn(1);TRACK_CHECK(c.ui.pending_program==0,"main preset turn last to first");
+            c.plugin_preset_turn(-1);TRACK_CHECK(c.ui.pending_program==programs.list.size()-1,"main preset turn first to last");TRACK_CHECK(c.ui.presets_cursor==browser_row,"Stage turn leaves browser position intact");c.ui.preset_due=0;
         }
         auto first=file("FM-106"),second=file("Sophie"),br=file("Break Engine");
         TRACK_CHECK(first!=files.end() && second!=files.end() && br!=files.end(),"real plugin fixture available");
@@ -299,6 +299,8 @@ inline int track_workflow_check() {
      Event note;note.key=60;x.patterns.at[0][0].events={note};auto kept=x.patterns.at[0];auto history=x.edits.size();
      auto button=[&](SurfaceButton b,bool down){SurfaceEvent e;e.input.kind=SurfaceInput::Kind::Button;e.input.index=uint8_t(b);e.input.pressed=down;s.surface(e,4000);};
      for(unsigned k=unsigned(UiState::Ask::EraseKeyEvents);k<=unsigned(UiState::Ask::Unfreeze);++k)for(int pick:{0,2}){
+       const auto kind=UiState::Ask(k);
+       if(kind!=UiState::Ask::ClearTrack && kind!=UiState::Ask::ReplacePlugin && acts_at_once(kind,asks_before_undoable()))continue; // no dialog to cancel
        ask(x,UiState::Ask(k),0);x.ui.ask_pick=uint8_t(pick);
        button(SurfaceButton::Shift,true);button(SurfaceButton::WheelPush,true);button(SurfaceButton::WheelPush,false);button(SurfaceButton::Shift,false);
        TRACK_CHECK(x.ui.ask==UiState::Ask::None,"Shift-Push cancels every Ask answer, including selected destructive answers");

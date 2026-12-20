@@ -9,6 +9,10 @@
 // engine host or its tests. Every call below is on the audio thread.
 namespace rhythmer {
 
+// A MIDI message at a frame of the block: a note's end 0x80, its start 0x90 or its pressure 0xa0; on the way in also
+// a controller 0xb0, the channel's pressure 0xd0 or the bend 0xe0.
+struct RunnerNote { uint16_t at; uint8_t status, data1, data2; };
+
 class PluginRunner {
 public:
     virtual ~PluginRunner() = default;
@@ -24,6 +28,13 @@ public:
     // the notes it is sent (an instrument): the latency the plug-in reports, at the device's rate, and its rate
     // converter's. The engine host delays the other paths to match.
     virtual unsigned latency() const { return 0; }
+    // A plug-in in a MIDI FX slot (engine/note_fx.h), in place of render(): once a block, with nothing coming in too.
+    // Notes in, notes out (at most `room`), both in time order, at frames 0 to frames - 1. Returns how many came out, or
+    // -1 to let the notes through. What midi() and silence() sent before it is heard first.
+    virtual int render_notes(const RunnerNote* in, unsigned count, RunnerNote* out, unsigned room, unsigned frames) {
+        (void)in; (void)count; (void)out; (void)room; (void)frames;
+        return -1;
+    }
 };
 
 } // namespace rhythmer

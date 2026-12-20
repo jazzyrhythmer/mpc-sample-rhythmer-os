@@ -6,26 +6,28 @@
 // plays. The audio thread works the bar out as the launch comes (EngineHost::launch_tick()); here the same sum from
 // where the tracks are says it in a notice, starts a chain of sequences on it, puts a jam's marker on it, and while
 // the song plays gives the bar Seq Record writes the launch's clip on. Chains and an edit's launch (an undo, a new
-// take, a capture, a clip opened on Song) stay on the next bar.
+// take, a capture, a clip opened on Song) stay on the next bar. Until a launch takes over, Seq Record writes into the
+// launched pattern before its top (launch_waits(), shell/launch_place.h).
 #include "rhythmer/shell/context.h"
 #include "rhythmer/engine/engine_host.h"
+#include "rhythmer/shell/launch_place.h"
 #include <algorithm>
 #include <string>
 
 namespace rhythmer {
 
-namespace {
-// A pattern's length as its track plays it (speed_pattern(), model/pattern.cpp).
-uint32_t played_length(const Pattern& p, unsigned speed) {
-    if (speed >= speed_count || speed == speed_normal) return std::max<uint32_t>(p.length, 1);
-    const Speed s = speed_of(speed);
-    return uint32_t(std::max<uint64_t>((uint64_t(p.length) * s.den + s.num / 2) / s.num, 1));
-}
-} // namespace
-
 LaunchAt Context::hand_launch(bool sequence) const {
     if (!ui.settings.launch_at_end) return LaunchAt::NextBar;
     return sequence ? LaunchAt::SequenceEnd : LaunchAt::PatternEnd;
+}
+
+bool Context::launch_waits(uint32_t ticks, int& position) const {
+    const unsigned t = ui.track % track_count;
+    const Track& tr = project.tracks[t];
+    if (!host.playing() || host.song_playing() || host.pattern_of(t) == tr.pattern % pattern_count || launch_from[t] <= ticks) return false;
+    const Speed s = speed_of(tr.speed);
+    position = before_launch(ticks, launch_from[t], s.num, s.den);
+    return true;
 }
 
 uint32_t Context::launch_tick(LaunchAt at, unsigned t) const {
@@ -62,13 +64,6 @@ unsigned Context::song_launch_bar(LaunchAt at, unsigned t) const {
         if (length > longest || (length == longest && pass_end > end)) { longest = length; end = pass_end; }
     }
     return std::max(playing + 1, unsigned(end / bar));
-}
-
-std::string Context::launch_wait(LaunchAt at, unsigned t) const {
-    if (!host.playing()) return "";
-    const uint32_t bar = std::max(1u, host.song_playing() ? project.bar_ticks() : project.bar_ticks(ui.lead_pattern));
-    const uint32_t bars = launch_tick(at, t) / bar - host.ticks() / bar; // bar lines from here to it
-    return bars > 1 ? ", in " + std::to_string(bars) + " bars" : ", next bar";
 }
 
 } // namespace rhythmer
