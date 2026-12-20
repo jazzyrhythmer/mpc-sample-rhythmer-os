@@ -349,7 +349,7 @@ Target: **MPC Sample AC50 with stock firmware 1.3.0.12, 1.4.0.7 or 1.4.0.8**. On
 
 ## Source, credits and contributing
 
-This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild, start with [BUILD-0.5.0.md](docs/BUILD-0.5.0.md) and the matching application, engine-port and support-source archives.
+This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild the current SD package, use the [matching 0.5.0 source ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SOURCE.zip), verify its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SOURCE.zip.sha256) and follow [BUILD-0.5.0.md](docs/BUILD-0.5.0.md). GitHub’s automatic tag archives contain the initial 0.5.0 snapshot.
 
 Original engine names, licences and author credits are preserved. The current catalogue exposes 3,896 sound selections across 34 source views; original names and source credits are retained. External Sequential / Erica / Hrtl banks are excluded. [Original preset provenance](docs/ORIGINAL_PRESET_AUDIT_KO.md) · [Rhythmer presets](docs/RHYTHMER_PRESETS.md).
 

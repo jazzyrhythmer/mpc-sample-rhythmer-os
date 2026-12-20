@@ -1,5 +1,9 @@
 # Install RHYTHMER OS for MPC Sample
 
+Download the [full 0.5.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip) and its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip.sha256). Stop playback, finish saving, and back up the entire card. Verify the archive before extracting it. Merge the supplied Rhythmer folder with the existing one and keep your project and sample files. If you use a boot manager, read the boot manager section before copying anything.
+
+Open `Documentation/quickstart.html` on your computer for First Groove and the update video. The complete offline manual is in `Documentation/index.html`.
+
 ## Supported stock firmware
 
 This build uses Melodee's installation support for **1.3.0.12, 1.4.0.7 and 1.4.0.8**. The launcher checks the stock application's identity before starting Rhythmer; an unknown firmware leaves the stock application running. Back up the card before replacing installation files.
@@ -8,7 +12,7 @@ This build uses Melodee's installation support for **1.3.0.12, 1.4.0.7 and 1.4.0
 
 1. In the stock firmware, open **SHIFT + PAD 8 (MIDI CONFIG)** and find **Dev Enhancements (Beta)**. Enable **Developer Mode**.
 2. Power off. On a computer, extract the provided installation ZIP.
-3. Copy **autorun.sh** and the **autorun** folder to the card's top level. Keep their names and folder structure. If the package includes a **Rhythmer** folder, merge that folder at the card's top level too; it contains the supplied plug-ins and content.
+3. Copy **autorun.sh** and the **autorun** folder to the card's top level. Keep their names and folder structure. Merge **Rhythmer** at the same level to install the supplied plug-ins and catalogue.
 4. Safely eject the card, insert it into the MPC Sample and power on.
 5. Accept the stock firmware's autorun confirmation. Wait for Rhythmer to finish starting before removing the card or changing its files.
 
@@ -16,7 +20,7 @@ On firmware 1.4, audio runs at **44.1 kHz**. **USB-camera Screen Mirror is unava
 
 ## Firmware 1.3.0.12
 
-Copy the package's **autorun** folder, and any supplied **Rhythmer** content folder, to the card's top level without changing the launcher or checksum files. Safely eject, insert the card and power on. This firmware uses the checked launcher inside autorun rather than the newer root-script startup flow.
+Copy both **autorun** and **Rhythmer** to the card's top level without changing the launcher or checksum files. Safely eject, insert the card and power on. This firmware uses the checked launcher inside autorun rather than the newer root-script startup flow.
 
 ## A card that already uses a boot manager
 

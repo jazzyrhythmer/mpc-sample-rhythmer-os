@@ -1,5 +1,7 @@
 # Build Rhythmer OS
 
+For **0.5.0**, follow [the current build guide](BUILD-0.5.0.md). The instructions below describe the older 0.3.0 export and its workspace helpers.
+
 The release source contains the complete reviewed runtime and populated sample-base source under `runtime/`. It also includes the pinned JUCE, CLAP, Rubik, additional font, SpleeterRT and OpenBLAS sources under `third_party/runtime/`. Original native DSP dependencies accompany the MOVE-SOURCE archive and the engine-port repository. The Debian support-library sources accompany SUPPORT-SOURCE.
 
 ## Build the exported runtime
