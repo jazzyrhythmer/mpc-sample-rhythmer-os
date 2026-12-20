@@ -604,7 +604,7 @@ unsigned song_script() {
     auto part = [&] { // COPY PART, from bar 3
         c.open(PageId::Song);
         ui.song_cursor = 2;
-        open_menu();
+        open_menu(); ui.menu_row = 1;
         tap(B::WheelPush);
         expect(hand() && ui.song_cursor == 2 && ui.song_hand_bars == 8 && std::string(ui.song_hand) == "VERSE", "COPY PART: the part in hand, the cursor stays");
     };
@@ -634,7 +634,7 @@ unsigned song_script() {
             c.select_track(0);
             ui.song_cursor = uint16_t(bar);
             open_menu();
-            ui.menu_row = 1;
+            ui.menu_row = 2;
             tap(B::WheelPush);
             expect(hand() && ui.moving && ui.song_cursor == 4 && ui.song_hand_bars == 4, "MOVE CLIP: in hand, the cursor on its first bar");
         };

@@ -209,7 +209,7 @@ void arc_cell(Paint& p, float cx, float top, const PluginPanelParam& param, bool
     if (pickup) name_style = plain(shade, type::small, Weight::SemiBold);
     auto lines = p.wrap(name, name_style, 100, 2);
     if (lines.size() <= 1) p.text(name, cx - 50, top + (stacked_value ? 75 : 69), 100, 13, name_style, juce::Justification::centred);
-    else for (int n = 0; n < 2; ++n) p.text(lines[n], cx - 50, top + (stacked_value ? 68 : 64) + 12 * n, 100, 12, name_style, juce::Justification::centred);
+    else for (int n = 0; n < 2; ++n) p.text(lines[n], cx - 50, top + 68 + 12 * n, 100, 12, name_style, juce::Justification::centred);
 }
 
 // A row of three (its slots row * 3 .. + 2) at `top`; the row in hand raised, with its cards' states. `big`: the

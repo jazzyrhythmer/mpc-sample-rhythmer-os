@@ -203,6 +203,9 @@ struct Edit {
     std::vector<std::pair<uint8_t, PadState>> pads_before, pads_after;
     int16_t pattern = -1;         // a pattern of the track, or -1
     std::unique_ptr<Pattern> pattern_before, pattern_after;
+    // Only KEEP PERF can claim timing on a previously unused column.
+    uint16_t kept_tempo = 0;
+    uint8_t kept_signature = 0;
     int16_t pattern_was = -1;     // the track's pattern before the edit made `pattern` the one it plays (Chop's TO PADS), or -1
     std::unique_ptr<Song> song_before, song_after;       // a take into the song
     int16_t song_from = -1, song_to = -1; // a section placed on Song (issue 129): the cursor before and after, or -1

@@ -345,6 +345,11 @@ void Context::refresh_plugin_panel(unsigned entry){
 void Context::set_plugin_param(int32_t id, int value) {
     if (!plugins) return;
     unsigned entry = plugin_binding_entry(id), shown = plugin_binding_shown(id);
+    if (entry < max_plugins && std::string(project.plugins[entry].name) == "Rhythmer Kit"
+        && ((ui.preset_due && ui.pending_entry == entry) || plugins->programs(entry).loading)) {
+        notice("Kit loading / try again");
+        return;
+    }
     auto& panel = ui.plugin_panel;
     if (plugin_binding_indexed(id)) { // a companion screen's own edit (plugin/companion_screen.h), by its index
         plugins->set_param_index(entry, plugins->live_generation(entry), int(shown - plugin_index_slot), value);

@@ -29,7 +29,7 @@ void Context::perf_change(unsigned row,int delta){
     perfChange(u,ui.gen8_mode,row,delta);
     if(ui.gen8_mode==Lane&&row==0){perf_cancel();perf_role();}
     if(ui.gen8_mode==Snaps&&(row==0||row==3)){
-        if(u.duration==5)morph.to.mask=0;
+        morph.to.mask=0;
         u.picked=false;u.matches=0;u.remaining=0;
     }
     if(ui.gen8_mode==Arrange&&row==4&&u.extra>=0){
@@ -87,7 +87,10 @@ void Context::perf_pad(unsigned pad){
     }
     u.confirm=-1;
     if((store||erase)&&(u.left==int(pad)||u.right==int(pad))){u.left=u.right=-1;u.picked=false;u.matches=0;}
-    if(erase){if(u.selected==int(pad))u.selected=-1;slot={};u.slots&=~(1u<<pad);dirty=true;notice("Snapshot cleared");return;}
+    auto cancelTarget=[&]{
+        if(morph.targetSlot==int(pad)){morph.to.mask=0;u.remaining=0;u.matches=0;}
+    };
+    if(erase){cancelTarget();if(u.selected==int(pad))u.selected=-1;slot={};u.slots&=~(1u<<pad);dirty=true;notice("Snapshot cleared");return;}
     LiveSlot live;
     for(unsigned t=0;t<track_count;++t)if(project.tracks[t].used()&&!frozen(t)){
         live.mask|=1u<<t;live.data[t]=LiveMix::get(project.tracks[t]);
@@ -99,7 +102,7 @@ void Context::perf_pad(unsigned pad){
     }
     if(!live.mask){notice("No live tracks");return;}
     if(store){
-        slot=live;u.slots|=1u<<pad;dirty=true;notice("Mix "+std::to_string(pad+1)+" / Save project to keep");
+        cancelTarget();slot=live;u.slots|=1u<<pad;dirty=true;notice("Mix "+std::to_string(pad+1)+" / Save project to keep");
     }else{
         if(!slot.mask){notice("SHIFT + pad to save mix");return;}
         if(u.duration==5){
@@ -112,6 +115,8 @@ void Context::perf_pad(unsigned pad){
         unsigned durations[]={0,project.beat_ticks(ui.lead_pattern),project.bar_ticks(ui.lead_pattern),2*project.bar_ticks(ui.lead_pattern),4*project.bar_ticks(ui.lead_pattern)};
         morph={live,slot,host.playing()?host.ticks():0,host.playing()?durations[u.duration%5]:0,u.amount,u.curve};
         morph.scope=u.scope;
+        morph.targetSlot=int(pad);
+        if(u.scope==2)morph.amount=100;
         morph.to.mask&=live.mask;
         for(unsigned i=0;i<track_count;++i){
             const auto& x=live.data[i];const auto& y=slot.data[i];
@@ -223,13 +228,23 @@ void Context::perf_note(unsigned t,unsigned k,bool down){
 }
 int Context::perf_destination() const{
     unsigned t=ui.track;
+    if(t>=track_count)return -1;
     auto& tr=project.tracks[t];
+    if(tr.pattern>=pattern_count)return -1;
     for(unsigned k=1;k<pattern_count;++k){
         unsigned n=(tr.pattern+k)%pattern_count;
         if(patterns.at[t][n]!=Pattern{}||project.pattern_tempo[n]||project.pattern_signature[n])continue;
+        // Tempo and meter are shared by every track in the column.
+        const bool timing=project.seq_tempo&&(project.pattern_tempo[tr.pattern]||project.pattern_signature[tr.pattern]);
         bool linked=false;
+        if(timing&&host.playing())for(unsigned j=0;j<track_count;++j)
+            if(project.tracks[j].used()&&host.pattern_of(j)==n)linked=true;
+        if(timing)for(unsigned j=0;j<track_count&&!linked;++j)if(j!=t){
+            linked=patterns.at[j][n]!=Pattern{};
+            for(auto v:project.tracks[j].in_scene)linked|=v==scene_value(n);
+        }
         for(auto v:tr.in_scene)linked|=v==scene_value(n);
-        for(unsigned j=0;j<project.song.count;++j){auto& a=project.song.clips[j];linked|=a.track==t&&a.pattern==n;}
+        for(unsigned j=0;j<project.song.count;++j){auto& a=project.song.clips[j];linked|=(timing||a.track==t)&&a.pattern==n;}
         for(unsigned j=0;j<track_count;++j)if(j!=t&&project.tracks[j].used()&&project.tracks[j].pattern==n&&project.seq_tempo)linked=true;
         if(!linked)return int(n);
     }
@@ -270,6 +285,7 @@ void Context::perf_apply(bool preview){
         unsigned bar=songEnd(song),length=u.form==1?16:u.form==2?64:40;
         bool extra=u.extra>=0&&u.parts;
         if(extra){
+            if(unsigned(u.extra)>=track_count){notice("Choose a Break track");return;}
             auto& tr=project.tracks[u.extra];
             if((unsigned(u.extra)>=first&&unsigned(u.extra)<first+4)||tr.engine!=EngineKind::Sampler||!tr.break_bars||
                frozen(u.extra)||u.clip>=pattern_count||patterns.at[u.extra][u.clip].empty()){
@@ -335,6 +351,7 @@ void Context::perf_apply(bool preview){
         if(track().engine!=EngineKind::Sampler||!track().break_bars||perfTake.track!=t||perfTake.clip!=p||perfTake.bank!=track().bank||!perfTake.count){notice("Play Break FX then stop");return;}
         if(perfTake.overflow){notice("Capture full / replay FX");return;}
         unsigned bar=project.bar_ticks(p);
+        if(!u.aligned&&perfTake.last<bar*u.bars){notice("Play longer or reduce bars");return;}
         if(u.aligned&&perfTake.boundary(bar)<bar*u.bars){notice("Not enough complete bars");return;}
         if(!perfTake.render(patterns.at[t][p],made,u.bars*bar,u.aligned?bar:0)){notice("No FX in range or clip full");return;}
         if(preview){
@@ -344,7 +361,11 @@ void Context::perf_apply(bool preview){
             auditionSlot=~0u;auditionGrid=now;play();return;
         }
         int target=perf_destination();
-        if(target<0){notice("No unused clip");return;}
+        if(target<0){
+            notice(project.seq_tempo&&(project.pattern_tempo[p]||project.pattern_signature[p])
+                ?"Need a free clip column":"No unused clip");
+            return;
+        }
         if(target!=u.destination){u.destination=target;notice("Check new clip number");return;}
         p=unsigned(target);
     }else return;
@@ -354,7 +375,21 @@ void Context::perf_apply(bool preview){
         auditionSlot=mute_pad_slot(project,ui,u.pad);auditionGrid=host.ticks()/sixteenth_ticks;
         auditionTrack=t;auditionClip=p;auditionRevision=u.revision;u.listening=true;return;
     }
-    if(!edit_pattern(t,p,"Performance",[&]{patterns.at[t][p]=std::move(made);} ))return;
+    if(ui.gen8_mode==Keep){
+        const auto source=project.tracks[t].pattern;
+        Edit edit=begin_edit("Keep performance",t,int(p),false);
+        if(project.seq_tempo){
+            edit.kept_tempo=project.pattern_tempo[source];
+            edit.kept_signature=project.pattern_signature[source];
+        }
+        const auto bpm=edit.kept_tempo;
+        const auto meter=edit.kept_signature;
+        edit.pattern_after=std::make_unique<Pattern>(made);
+        if(!edits.push(std::move(edit))){notice("Undo full / clip not saved");return;}
+        patterns.at[t][p]=std::move(made);
+        if(bpm){project.pattern_tempo[p]=bpm;send({Command::Type::PatternTempo,0,0,uint16_t(p),int16_t(bpm)});}
+        if(meter){project.pattern_signature[p]=meter;send({Command::Type::PatternSignature,0,0,uint16_t(p),int16_t(meter)});}
+    }else if(!edit_pattern(t,p,"Performance",[&]{patterns.at[t][p]=std::move(made);} ))return;
     sync_pattern(t,p);dirty=true;
     if(ui.gen8_mode==Keep){perfTake={};back();notice("Saved clip "+std::string(1,char(65+p/16))+std::to_string(p%16+1));}
     else notice("Updated pad "+std::to_string(u.pad+1));

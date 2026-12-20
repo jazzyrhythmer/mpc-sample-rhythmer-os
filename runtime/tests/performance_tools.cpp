@@ -25,7 +25,27 @@ int main(){
         return false;
     };
     assert(has(3,0,1340)&&has(17,0,1)&&has(7,3640,200)&&has(18,3340,1));
-    assert(take.render(p,q,7680)&&has(36,500,43)&&has(36,4340,43));
+    assert(!take.render(p,q,7680));
+    for(unsigned key:{16u,17u}){
+        PerfTake live;live.last=3840;live.note(120,key,true);
+        Pattern old;old.add({240,1,uint8_t(33-key),127});
+        assert(live.render(old,q,3840)&&has(key,240,1)&&!has(33-key,240,1));
+        live.last=4080;
+        assert(live.render(old,q,3840)&&has(key,0,1)&&!has(33-key,0,1));
+    }
+    {
+        Pattern src;
+        src.write_motion({0,1,0,0,0,true});
+        src.write_motion({960,1,0,100,0,true});
+        src.write_motion({240,2,0,80,600});
+        PerfTake part;part.last=960;part.note(600,7,true);
+        assert(part.render(src,q,480)&&q.lane_value(0,1,0,0)==50);
+        assert(q.lane_value(240,1,0,0)==75&&q.lock_at(0,2,0)&&q.lock_at(0,2,0)->hold==360);
+        part.last=7680;
+        assert(part.render(src,q,7680)&&q.lock_at(4080,2,0)&&q.lane_value(4320,1,0,0)==50);
+        assert(src.motion.size()==3);
+        PerfControls mix;mix.scope=2;mix.amount=95;perfChange(mix,Snaps,2,-1);assert(mix.amount==95);
+    }
     take.overflow=true;assert(!take.render(p,q,3840));
     PerfBank b,loaded;std::vector<uint8_t> raw={'M','E','L','O','D','E','E','1'};
     b.write(raw);assert(raw.size()==8);

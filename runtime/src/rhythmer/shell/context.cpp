@@ -198,8 +198,11 @@ unsigned Context::save_ends() {
             }
             if (end.number == last_save) {
                 save_refused = false;
-                if (!s.gone && !dirty && !save_pending && !app_profile().stock_projects)
+                if (!s.gone && !dirty && !save_pending && !app_profile().stock_projects) {
                     store->dismiss_recovery();
+                    recovery_hash = 0;
+                    recovery_status.clear();
+                }
             }
             continue;
         }
@@ -2722,6 +2725,16 @@ void Context::apply_edit(const Edit& e, bool after) {
     else for (auto p = e.pads_before.rbegin(); p != e.pads_before.rend(); ++p) restore_pad(e.track, p->first, p->second);
     const auto& pattern = after ? e.pattern_after : e.pattern_before;
     if (e.pattern >= 0 && pattern) restore_pattern(e.track, unsigned(e.pattern), *pattern);
+    if (e.pattern >= 0 && pattern && (e.kept_tempo || e.kept_signature)) {
+        const unsigned n = unsigned(e.pattern);
+        auto restore = [&](auto& value, unsigned kept, Type cmd) {
+            if (!kept || value != (after ? 0u : kept)) return;
+            value = after ? kept : 0;
+            send({cmd, 0, 0, uint16_t(n), int16_t(value)});
+        };
+        restore(project.pattern_tempo[n], e.kept_tempo, Type::PatternTempo);
+        restore(project.pattern_signature[n], e.kept_signature, Type::PatternSignature);
+    }
     const auto& song = after ? e.song_after : e.song_before;
     if (song) restore_song(*song);
     if (e.song_from >= 0 && ui.copying == UiState::Copying::Bars) ui.song_cursor = uint16_t(after ? e.song_to : e.song_from); // a placing, its part in hand: placed again from there

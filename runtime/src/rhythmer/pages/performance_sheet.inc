@@ -67,6 +67,7 @@ void performance_sheet(Paint& p,const Snapshot& s,CardSheet& m){
         item("K1 TIME",times[u.duration]);
         item("K2 CURVE",curves[u.curve]);
         if(u.duration==5)item("FADER",u.picked?J(u.matches)+" TRACKS":J("START AT 0"));
+        else if(u.scope==2)item("AMOUNT","100% / FIXED");
         else item("K3 AMOUNT",J(u.amount)+(u.amount<100?"% / NO MUTES":"%"));
         item("SCOPE",scope[u.scope]);
         if(u.remaining)item("BEATS LEFT",J(float(u.remaining)/ticks_per_quarter,1));

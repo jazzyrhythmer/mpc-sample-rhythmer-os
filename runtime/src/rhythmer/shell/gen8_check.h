@@ -244,15 +244,26 @@ inline int gen8_shell_check(const std::function<void(Shell&,const std::string&)>
                 if(std::getenv("RHYTHMER_REVIEW_CAPTURE_ALL")){
                     auto programs=rack.programs(entry);size_t longest=0;
                     for(size_t i=1;i<programs.list.size();++i)if(programs.list[i].name.size()>programs.list[longest].name.size())longest=i;
+                    auto ready=[&](int target){
+                        for(int n=0;n<500;++n){
+                            auto state=rack.programs(entry);
+                            if(!state.loading&&state.current==target)return true;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        return false;
+                    };
                     if(!programs.list.empty()){
                         c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(int(longest), entry);rack.states();
+                        if(kit_mode&&!ready(int(longest)))return gen_failure(879,__LINE__);
                         c.ui.page=PageId::Stage;stage_go(c.ui,EngineKind::Plugin,StageKind::PluginSound);c.refresh_plugin_panel(entry);
                         capture(shell,file.name+"-longest-preset-home");c.open_plugin_presets(entry);capture(shell,file.name+"-longest-preset-list");
                     }
                     if(kit_mode){
                         unsigned pads=0;
-                        for(int program=0;program<69;++program){
+                        if(programs.list.size()<70)return gen_failure(878,__LINE__);
+                        for(int program=0;program<int(programs.list.size());++program){
                             c.ui.presets_entry=uint8_t(entry);c.choose_plugin_program(program, entry);rack.states();
+                            if(!ready(program))return gen_failure(879,__LINE__);
                             c.ui.page=PageId::Stage;stage_go(c.ui,EngineKind::Plugin,StageKind::PluginSound);c.refresh_plugin_panel(entry);
                             capture(shell,"Kit-"+std::to_string(program)+"-home");
                             for(int pad=0;pad<16;++pad){
@@ -266,7 +277,7 @@ inline int gen8_shell_check(const std::function<void(Shell&,const std::string&)>
                                 capture(shell,"Kit-"+std::to_string(program)+"-pad-"+std::to_string(pad+1)+"-mix");++pads;
                             }
                         }
-                        std::printf("RHYTHMER_KIT_SCREENS kits=69 pads=%u source_and_edit_owner=matched\n",pads);
+                        std::printf("RHYTHMER_KIT_SCREENS kits=%zu pads=%u source_and_edit_owner=matched\n",programs.list.size(),pads);
                     }
                     rack.set_gen_state(entry,before);rack.sync(c.project,c.plugins_asleep());
                     for(unsigned tries=0;tries<9000&&rack.status(entry)!=PluginStatus::Ready;++tries)std::this_thread::sleep_for(std::chrono::milliseconds(10));

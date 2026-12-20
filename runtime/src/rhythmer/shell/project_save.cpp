@@ -178,7 +178,7 @@ void Context::project_save_tick() {
             std::snprintf(project.name,sizeof(project.name),"%s",fs::path(result->path).stem().c_str());
             project_path=result->path;recovered_project=false;recovery_origin.clear();import_unsaved=false;
             dirty=!unchanged;
-            if(unchanged)recovery_hash=project_save_hash();
+            recovery_hash=0; recovery_status.clear();
             notice(unchanged?"Project saved":"Saved; newer changes are unsaved");
             if(after_project_save&&unchanged)project_continue();
             else if(after_project_save){after_project_save=0;after_project_path.clear();notice("New changes: SAVE again before leaving");}

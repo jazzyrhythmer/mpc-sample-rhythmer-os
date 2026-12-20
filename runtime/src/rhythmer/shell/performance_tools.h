@@ -98,7 +98,7 @@ struct PerfTake {
     bool render(const Pattern& base,Pattern& dest,unsigned span,unsigned bar=0)const{
         if(!span||!base.length||overflow||!count)return false;
         unsigned end=boundary(bar),begin=end>span?end-span:0;
-        if(bar&&end<span)return false;
+        if(end<span || span>max_pattern_ticks)return false;
         unsigned side=source;
         dest=Pattern{};dest.free=false;dest.length=span;dest.feel=base.feel;dest.division=base.division;
         for(auto e:base.events)if(e.tick<base.length){
@@ -109,11 +109,46 @@ struct PerfTake {
                 if(!dest.add(e))return false;
             }
         }
+        // Crop each repetition independently. Carry a held lock over the cut
+        // and interpolate ramps at both cut points without extending a lock.
+        for(unsigned out=0;out<span&&!base.motion.empty();){
+            const unsigned lo=(origin+begin+out)%base.length;
+            const unsigned hi=lo+std::min(span-out,base.length-lo);
+            for(size_t i=0;i<base.motion.size();++i){
+                auto m=base.motion[i];
+                if(!m.within(base.length)||m.tick>=hi)continue;
+                if(m.lock()){
+                    unsigned stop=std::min(hi,m.tick+m.hold);
+                    if(stop<=lo)continue;
+                    m.tick=std::max(lo,m.tick);m.hold=stop-m.tick;
+                }else{
+                    auto j=base.ramp_end(i);
+                    if(m.tick<lo){
+                        bool superseded=false;
+                        for(size_t k=i+1;k<base.motion.size()&&base.motion[k].tick<=lo;++k)
+                            if(!base.motion[k].lock()&&base.motion[k].on(m.param,m.pad)){superseded=true;break;}
+                        if(superseded)continue;
+                        m.value=base.lane_value(lo,m.param,m.pad,m.value);m.tick=lo;
+                    }
+                    if(m.ramp&&j<base.motion.size()&&base.motion[j].tick>=hi){
+                        auto edge=m;
+                        unsigned t=out+hi-lo==span?hi:hi-1;
+                        edge.tick=out+t-lo;edge.value=Pattern::ramp_value(base.motion[i],base.motion[j],t);
+                        if(!dest.write_motion(edge))return false;
+                    }
+                }
+                m.tick=out+(m.tick-lo);
+                if(!dest.write_motion(m))return false;
+            }
+            out+=hi-lo;
+        }
         bool any=false;
+        bool switchAtStart=false;
         for(unsigned i=0;i<count;++i){
             auto h=hits[i];if(h.start>=end)continue;unsigned stop=h.end?std::min(h.end,end):end;
             if(h.key==16||h.key==17){
-                if(h.start<=begin){side=h.key-16;any|=h.start==begin;continue;}
+                if(h.start<=begin){side=h.key-16;if(h.start==begin)switchAtStart=any=true;continue;}
+                dest.remove(h.start-begin,h.key==16?17:16);
             }
             if(stop<=begin || h.start>=end)continue;
             unsigned start=std::max(h.start,begin);
@@ -121,6 +156,7 @@ struct PerfTake {
             any=true;
         }
         if(!any)return false;
+        if(switchAtStart)dest.remove(0,side==0?17:16);
         for(auto e:dest.events)if(!e.tick&&(e.key==16||e.key==17))return true;
         return dest.add({0,1,uint8_t(16+side),127});
     }
@@ -201,7 +237,7 @@ struct PerfBank {
 struct LiveMorph {
     LiveSlot from,to;
     unsigned start=0,length=0,amount=100,curve=0;
-    unsigned scope=0; int manual=-1;
+    unsigned scope=0; int manual=-1; int targetSlot=-1;
     float weight(unsigned tick)const{
         float a=manual>=0?manual/127.f:!length||tick<start?1.f:std::min(1.f,float(tick-start)/length);
         return (curve==1?a*a:curve==2?a*(2-a):a)*amount/100.f;
@@ -239,7 +275,7 @@ inline void perfChange(PerfControls& u,unsigned mode,unsigned row,int delta){
     if(mode==Snaps)switch(row){
         case 0: next(u.duration,6);u.left=u.right=-1;u.picked=false;break;
         case 1: next(u.curve,3);break;
-        case 2: if(u.duration!=5)percent(u.amount);break;
+        case 2: if(u.duration!=5&&u.scope!=2)percent(u.amount);break;
         case 3: next(u.scope,5);break;
     }
 }
