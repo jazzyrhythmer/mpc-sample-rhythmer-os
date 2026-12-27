@@ -33,7 +33,10 @@ void BreakManipulator::bind(){
     const auto* s=loops[source_];if(!s||s->frames<16||s->multi){state->jungle_bind(nullptr,0,0);return;}
     state->jungle_bind(reinterpret_cast<const uint8_t*>(s),0,48000);state->jungle_sequence_mode(controls[9]);
 }
-void BreakManipulator::sources(const SampleData* a,const SampleData* b){
+void BreakManipulator::sources(const SampleData* a,const SampleData* b,const PadSound* bank){
+    // Audio-thread bank, owned by SamplerEngine. Trims can change without a sample reload.
+    state->slice_pads=bank;
+    state->source_a=a;
     if(a==loops[0]&&b==loops[1])return;
     // The host retires source data only after sample_gone/silence on the audio task.
     stop();loops[0]=a;loops[1]=b;bind();

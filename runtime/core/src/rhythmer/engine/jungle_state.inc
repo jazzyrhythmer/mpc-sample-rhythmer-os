@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <algorithm>
 #define JUNGLE_AUDIO_CODE
@@ -21,6 +22,8 @@ struct jungle_step { uint8_t active, slice, stretch; int8_t pitch; };
 
 
 struct BreakManipulator::State {
+ const PadSound* slice_pads=nullptr;
+ const SampleData* source_a=nullptr;
  unsigned source_bars=2;
  static void jungle_midi_out(unsigned){}
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception */
@@ -137,6 +140,8 @@ struct reader {
     int16_t pcm[2][FM1_SEA_GROUP];
 };
 struct voice {
+    uint32_t first_frame, end_frame, trim_start, trim_end;
+    uint64_t length_q24;
     const uint8_t *source; /* SIX: retain old loop during the 48-sample crossfade */
     uint32_t pos, frac, rate; /* timeline: source frame, Q24 fraction and step */
     uint32_t grain_rate;      /* stretch: grain step, Q24; 0 = read at the timeline */
@@ -303,6 +308,26 @@ int jungle_bind(const uint8_t *sea, unsigned bytes, unsigned frames)
     src_data = sea;
     return 0;
 }
+// Capture [start,end) on trigger. A/B share the same musical timeline even
+// when the recordings have different native frame counts or sample rates.
+bool set_region(voice& v,const uint8_t* data){
+    const auto* sample=reinterpret_cast<const SampleData*>(data);
+    if(!sample || sample->frames<16 || !src_frames)return false;
+    v.first_frame=0;
+    v.end_frame=sample->frames;
+    if(!slice_pads)return true; // standalone FM-1 reference uses absolute positions
+    if(!source_a || !source_a->model_frames())return false;
+    auto map_frame=[&](uint32_t frame){
+        if(frame>=source_a->model_frames())return sample->frames;
+        return sample==source_a ? std::min(sample->frames,sample->own(frame))
+            : uint32_t(uint64_t(frame)*sample->frames/source_a->model_frames());
+    };
+    v.first_frame=map_frame(v.trim_start);
+    if(v.trim_end)v.end_frame=map_frame(v.trim_end);
+    if(v.first_frame>=v.end_frame)return false;
+    v.length_q24=uint64_t(std::ceil(double(v.end_frame-v.first_frame)*src_frames*16777216.0/sample->frames));
+    return true;
+}
 /* Audio-task only: both slots have identical format. Preserve timeline, pitch,
  * stretch grains and roll state; crossfade the current voice with the new source. */
 void jungle_swap(const uint8_t *data){
@@ -311,6 +336,7 @@ void jungle_swap(const uint8_t *data){
  if(voices[k].active&&!voices[k].releasing){
   voices[k^1]=voices[k];voices[k].releasing=1;
   struct voice *v=&voices[k^1];v->source=data;v->env=0;
+  if(!set_region(*v,data))v->active=0;
   for(unsigned r=0;r<2;r++)v->read[r].cached[0]=v->read[r].cached[1]=v->read[r].state_group=NO_GROUP;
  }
  src_data=data;seen_generation=++src_generation;
@@ -511,7 +537,13 @@ JUNGLE_AUDIO_CODE void trigger(unsigned slice, int pitch, int32_t gain, unsigned
     v->rising = 1;
     /* The tick fell between samples: start where the slice would be by now. */
     uint32_t ahead = (uint32_t)(((uint64_t)tick_late * v->rate) >> 16);
-    v->pos = slice * src_slice + (ahead >> 24);
+    if(slice_pads){
+        if(slice>=16){v->active=0;return;}
+        v->trim_start=slice_pads[slice].start;
+        v->trim_end=slice_pads[slice].end;
+    }
+    if(!set_region(*v,src_data)){v->active=0;return;}
+    v->pos = (slice_pads ? 0U : slice * src_slice) + (ahead >> 24);
     v->frac = ahead & 0xffffffU;
     for (unsigned r = 0; r < 2; ++r) {
         struct reader *g = &v->read[r];
@@ -633,16 +665,16 @@ JUNGLE_AUDIO_CODE void on_tick(void)
 }
 
 /* Interpolated source at the reader, then a step forward; silent past the end. */
-JUNGLE_AUDIO_CODE int32_t read_step(struct reader *r, const uint8_t *data, uint32_t frames, uint32_t rate)
+JUNGLE_AUDIO_CODE int32_t read_step(struct reader *r, const uint8_t *data, const voice* region, uint32_t rate)
 {
     int32_t s = 0;
-    if (r->pos + 1U < src_frames) {
+    if (slice_pads ? ((uint64_t(r->pos)<<24)+r->frac < region->length_q24) : r->pos + 1U < src_frames) {
         const auto* sample=reinterpret_cast<const SampleData*>(data);
-        auto pcm=[&](double n){double position=n*sample->frames/src_frames;
-            unsigned a=std::min<unsigned>(unsigned(position),sample->frames-1),b=std::min(a+1,sample->frames-1);float f=float(position-a);
+        auto pcm=[&](double n){double position=region->first_frame+n*sample->frames/src_frames;
+            unsigned a=std::min<unsigned>(unsigned(position),region->end_frame-1),b=std::min(a+1,region->end_frame-1);float f=float(position-a);
             float v=0;
             if (sample->stream) {
-                if (!sample->break_cache->ready.load(std::memory_order_acquire)) return int32_t(0);
+                if (!sample->break_cache || !sample->break_cache->ready.load(std::memory_order_acquire)) return int32_t(0);
                 v=sample->break_cache->mono[a]+f*(sample->break_cache->mono[b]-sample->break_cache->mono[a]);
             } else {
                 if (b >= sample->left.size()) return int32_t(0);
@@ -651,8 +683,10 @@ JUNGLE_AUDIO_CODE int32_t read_step(struct reader *r, const uint8_t *data, uint3
             }
             if(!std::isfinite(v))v=0;
             return int32_t(std::clamp(std::round(v*32768.f),-32768.f,32767.f));};
-        int32_t a=pcm(r->pos),b=pcm(r->pos+1);
-        s = sample->frames==48000U?a + (((b - a) * (int32_t)(r->frac >> 9)) >> 15):pcm(double(r->pos)+double(r->frac)/16777216.0);
+        if(sample->frames==48000U){
+            int32_t a=pcm(r->pos),b=pcm(r->pos+1);
+            s=a+(((b-a)*int64_t(r->frac>>9))>>15);
+        }else s=pcm(double(r->pos)+double(r->frac)/16777216.0);
     }
     r->frac += rate;
     r->pos += r->frac >> 24;
@@ -669,21 +703,29 @@ JUNGLE_AUDIO_CODE int32_t render_voice(struct voice *v, const uint8_t *data, uin
         v->env += FULL / JUNGLE_FADE_IN;
         if (v->env > FULL) v->env = FULL;
     }
-    if (v->pos + 1U >= frames) { v->active = 0; return 0; }
-    uint32_t left = frames - 1U - v->pos;
-    if (!v->releasing && left <= ((JUNGLE_FADE_OUT * v->rate) >> 24) + 1U) v->releasing = 1;
+    if(slice_pads){
+        const uint64_t pos=(uint64_t(v->pos)<<24)+v->frac;
+        if(pos>=v->length_q24){v->active=0;return 0;}
+        const uint64_t fade=uint64_t(JUNGLE_FADE_OUT)*v->rate;
+        if(v->length_q24-pos<fade)
+            v->env=std::min<int32_t>(v->env,int32_t((v->length_q24-pos)*FULL/fade));
+    }else{
+        if (v->pos + 1U >= frames) { v->active = 0; return 0; }
+        uint32_t left = frames - 1U - v->pos;
+        if (!v->releasing && left <= ((JUNGLE_FADE_OUT * v->rate) >> 24) + 1U) v->releasing = 1;
+    }
     int32_t s;
     if (!v->grain_rate) {
         /* Turntable: read at the timeline. */
         v->read[0].pos = v->pos;
         v->read[0].frac = v->frac;
-        s = read_step(&v->read[0], data, frames, 0);
+        s = read_step(&v->read[0], data, v, 0);
     } else {
         /* Stretch: the newest grain alone, after the splice crossfade. */
-        s = read_step(&v->read[v->rising], data, frames, v->grain_rate);
+        s = read_step(&v->read[v->rising], data, v, v->grain_rate);
         if (v->grain_age < v->grain_fade) {
             uint32_t w = v->grain_age * v->grain_step;
-            int32_t b = read_step(&v->read[v->rising ^ 1U], data, frames, v->grain_rate);
+            int32_t b = read_step(&v->read[v->rising ^ 1U], data, v, v->grain_rate);
             s = (int32_t)(((int64_t)s * w + (int64_t)b * (ONE_Q24 - w)) >> 24);
         }
     }

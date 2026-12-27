@@ -872,7 +872,7 @@ void SamplerEngine::break_live_on(int key,int velocity){
     unsigned first=manipulator.first_pad();
     const auto* a=samples&&pads[first].sample<sample_slots?(*samples)[pads[first].sample]:nullptr;
     const auto* b=samples&&pads[first].layers[0].sample<sample_slots?(*samples)[pads[first].layers[0].sample]:nullptr;
-    manipulator.sources(a,b);manipulator.live_note(key,velocity);
+    manipulator.sources(a,b,pads.data()+first);manipulator.live_note(key,velocity);
 }
 void SamplerEngine::note_on(int key, int velocity) {
     if(manipulator.enabled()){
@@ -881,7 +881,7 @@ void SamplerEngine::note_on(int key, int velocity) {
         const auto* b=samples&&pads[first].layers[0].sample<sample_slots?(*samples)[pads[first].layers[0].sample]:nullptr;
         int slice=key-int(sampler_first_note+first);
         auto play=slice>=0&&slice<16?pads[first+unsigned(slice)].play:PadPlay::Gate;
-        manipulator.sources(a,b);manipulator.note(key,velocity,play);return;}
+        manipulator.sources(a,b,pads.data()+first);manipulator.note(key,velocity,play);return;}
     if (keyed) key = keyed_note(key);
     if (pedal) { // pressed again under the pedal: its earlier off is not owed any more
         unsigned kept = 0;
@@ -1795,7 +1795,7 @@ void SamplerEngine::render_stereo(float* left, float* right, unsigned frames) {
         unsigned first=manipulator.first_pad();
         const SampleData* a=first<sampler_pads&&samples&&pads[first].sample<sample_slots?(*samples)[pads[first].sample]:nullptr;
         const SampleData* b=samples&&pads[first].layers[0].sample<sample_slots?(*samples)[pads[first].layers[0].sample]:nullptr;
-        manipulator.sources(a,b);manipulator.render(left,right,frames,dsp::sample_rate());return;
+        manipulator.sources(a,b,pads.data()+first);manipulator.render(left,right,frames,dsp::sample_rate());return;
     }
     edge_step = (1.0f / 64) * dsp::model_frames();
     played_frames += frames;

@@ -18,7 +18,7 @@ class BreakTransport(unittest.TestCase):
             run(os.getenv("CC", "cc"), "-O1", "-c", "tests/break_reference.c", "-o", ref)
             cpp = [os.getenv("CXX", "c++"), "-std=c++17", "-O1", "-Isrc", "-Icore/src"]
             run(*cpp, "-c", "core/src/rhythmer/engine/break_manipulator.cpp", "-o", dsp)
-            for test in ("break_clock", "break_overlap", "break_hold", "break_seek_reference"):
+            for test in ("break_bounds", "break_clock", "break_overlap", "break_hold", "break_seek_reference"):
                 exe = Path(tmp) / test
                 run(*cpp, "tests/" + test + ".cpp", dsp, ref, "-o", exe)
                 if test == "break_seek_reference":

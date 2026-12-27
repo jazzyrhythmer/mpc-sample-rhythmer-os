@@ -19,7 +19,7 @@ public:
     void initial_source(unsigned value){source_=value%2;bind();}
     unsigned first_pad()const{return bank_*16;}
     bool enabled()const{return bars_!=0;}
-    void sources(const SampleData* a,const SampleData* b);
+    void sources(const SampleData* a,const SampleData* b,const PadSound* bank=nullptr);
     void tempo(unsigned tenths);
     void transport(bool playing,unsigned ticks);
     void live_note(int key,int velocity);void live_off(int key);
