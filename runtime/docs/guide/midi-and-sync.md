@@ -90,19 +90,58 @@ settings** in Settings, **SYSTEM**.
 
 ## Learning external knobs (absolute CC)
 
-1. Set the controller knobs to **Absolute** mode (0–127), each with a distinct CC. Connect MIDI DIN, an active USB host controller or route MIDI through a computer normally.
-2. Open **SHIFT + Pad 8 → MIDI**. Highlight a **Learn K1 CC**, **Learn K2 CC**, **Learn K3 CC**, shifted K row, or track level/pan row.
-3. Push the encoder, turn the matching controller knob and wait for its channel and CC to appear. Repeat for the other knobs. **Minus** on the row forgets that mapping.
-4. Return to a sound edit or mixer/effect page. Three CCs mirror the current K1–K3, three mirror their shifted cards, and two change selected track level/pan. They follow the current page and track, **not fixed named parameters**. Other pages and modal dialogs do not take these CCs.
-5. The assigned CCs are reserved and consumed (even on pages where they have no sound job); notes, sync, sustain and mod wheel keep their usual jobs. Do not assign the same CC/channel to existing Remote transport or preset jobs. Mappings survive reboot in Rhythmer settings. Relearning the same CC/channel on another row moves the assignment.
+Use an external knob to change the visible control, follow the selected track or keep one part of the mix under your hand while playing another track. A pad can switch one effect on and off.
 
-To assign a **fixed parameter** instead, turn the physical MPC knob for that sound or track effect parameter first, then open MIDI Config, select **Learn parameter CC**, Push and turn the desired external controller knob. Repeat up to 16 times. This takes the actual parameter on the selected track and keeps the assignment after changing pages; when you select another track, it only acts if the engine / effect slot / plug-in matches the learned target. For a plug-in, it checks the module's path and ID plus the native parameter name and index. Sound Rack's dynamically changing controls use contextual K1–K3 instead. Named targets work on sound, mixer, Patterns, Song and Roll pages, not system or browser pages or open modal dialogs. To remove an assignment select **Forget parameter CC**, Push and move that controller knob. A CC/channel cannot be both contextual and fixed; the most recent mapping wins.
+### Start here · assign a knob to K1
 
-To make a knob **global (locked)**, first select the exact track, bus or master effect and turn the MPC's own knob for the parameter. Open **SHIFT + Pad 8 → MIDI**, highlight **Learn global CC**, push the encoder and turn the desired external controller knob. It now controls that particular track number and parameter, or exact master/bus effect slot, even while you select a different track or change ordinary performance pages (including Motion, Steps, Patterns, Song, Looper and the mixer). The global mapping does not move your selected track or page. A changed engine/effect kind or plug-in identity cannot accidentally receive that mapping, and frozen prints, modal sheets, card access and system/file screens are protected. Global targets include track sound parameters and track/bus/master FX (compatible static plug-ins and built-ins), track level/pan/sends, bus return and master compressor. They do not address dynamic Sound Rack layouts, pad/loop/input/submix FX or Knob FX A/B performance controls. Track parameter changes use the track's ordinary automation behavior if recording; master/bus global changes do not write into an arbitrary selected track's Motion lane. To remove a global map use **Forget parameter CC** and move that controller. Existing contextual and selected-track named mappings remain the same; explicit global reassignment of a CC replaces that CC's old mapping. All named relative and global mappings share the 16 slots and are stored in settings.
+1. Connect the controller. A USB controller plugged directly into the MPC needs USB host mode. Set a knob to **Absolute CC**, channel 1, CC 71, range 0–127. The numbers below are examples. Use unused channel and CC pairs.
+2. Select a track. Press **SHIFT + Pad 8**. Turn the encoder to **MIDI** on the bottom row and push it. On **MIDI CONFIG**, set **MIDI port** to **External** for the MIDI jack or **USB** for USB and look for **IN** as you move a control. The Remote channel can stay off.
+3. Turn the encoder down past the Remote and CV/sync rows to **Learn K1 CC**. Push once. While **Learning** is visible, move the external knob within **10 seconds**. Look for **Ch 1 CC 71**.
+4. Stop moving the knob for a second. Press **B1 BACK** to return to Settings, then **B1 BACK** again to return to the previous page. Turn the external knob slowly. Learning itself leaves the value alone. The next movement can jump to the knob position.
+5. On a Filter effect, K1 changes **CUTOFF**. Select another sound control row and the same knob follows its first supported sound control. It cannot choose a file or change a menu selection.
 
-For a **global FX on/off pad**, first turn a physical MPC knob for the desired effect or tap its physical effect Mute control. On MIDI Config select **Learn FX bypass CC**, push the encoder and then press the desired external pad. On the MPK Mini Plus set the pad to send a CC in **Momentary** mode (not Note, Program Change or Toggle), using a distinct CC number. Each press toggles the chosen FX bypass; release (value 0) is ignored, including during learning. This works on a fixed track, bus or master FX slot without changing the displayed track; identity, frozen-track and modal guards apply. These mappings share the 16 named slots and persist with the others. Use **Forget parameter CC** and press the pad to remove its assignment. Normal note pads are unchanged.
+![Choose MIDI on the bottom row of Settings](../images/screens/midilearn-door.png)
 
-Absolute knobs can jump a parameter to the controller's position when you first move them; save the project before experimenting. The mapping itself does not move a parameter. Use ordinary physical controls if relative controller messages are needed.
+![K1 assigned to channel 1, CC 71](../images/screens/midilearn-cards.png)
+
+### Control a row or a track
+
+**Learn K1 CC**, **Learn K2 CC** and **Learn K3 CC** follow the visible sound controls. **Learn Shift+K1 CC**, **Learn Shift+K2 CC** and **Learn Shift+K3 CC** address the second set directly, without holding SHIFT. A card with no supported sound control does nothing. Try CC 72 on K2 to change **RESO** next to cutoff.
+
+**Learn track level CC** and **Learn track pan CC** follow the selected track on supported sound and mixer pages. For example, assign two faders to CC 75 and CC 76. Select track 1 to mix the drums, then track 2 to mix the bass. These are track controls, not individual kit pads.
+
+### Follow the selected track or stay on track 1
+
+1. Select track 1 and press **SHIFT + KNOB FX**. Turn the encoder to **Filter**. If needed, push on **+**, choose the effect family and load Filter. Turn the MPC's own **K1 CUTOFF** slightly. This tells Learn exactly which parameter to use.
+2. Open **SHIFT + Pad 8 → MIDI**. Choose one of the two rows below, push the encoder and move an unused knob. Leave the knob still for a second and go back twice.
+3. For **Learn parameter CC**, try CC 70. Turn the knob on Patterns. The cutoff still moves. Select track 2. If it has Filter in the same slot, its cutoff now moves. If the slot contains Room instead, Room stays unchanged.
+4. For **Learn global CC**, first return to track 1 and turn its cutoff again. Repeat the learning steps with CC 74. Now select track 2 and turn CC 74. Return to track 1 to check its cutoff. The control addressed track 1 while you stayed on track 2.
+
+![Turn K1 on the MPC to identify Filter cutoff](../images/screens/midilearn-filter.png)
+
+![Move the controller while the global row says Learning](../images/screens/midilearn-global.png)
+
+Global also supports track level, pan and sends, bus returns, the master compressor and compatible track, bus or master effects. Try turning a send on the MPC before learning. Track changes can write automation when recording. Bus and master changes do not write to the selected track's Motion lane.
+
+### Switch an effect with a pad
+
+1. Set an external pad to **Momentary CC**, for example channel 10, CC 80. Send **127 on press** and **0 on release**. A note pad plays notes. A toggle pad may need two presses.
+2. On the chosen track, bus or master effect, turn one physical effect knob. Tapping that effect's **MUTE** also selects it but changes its bypass state.
+3. Open **SHIFT + Pad 8 → MIDI → Learn FX bypass CC**. Push the encoder and press the external pad once. Release it and wait a second. Back out to the effect.
+4. Press once to bypass an active effect. Release leaves it bypassed. Press again to hear the effect. You can select another track without redirecting the pad.
+
+![Two assignments share the named mapping list. The number is a count, not a CC number](../images/screens/midilearn-bypass.png)
+
+### Cancel, remove or troubleshoot
+
+- **Cancel** with another push, a turn to a different row or **B1 BACK**. The prompt also expires after 10 seconds.
+- **Remove** a K, shifted K, track level or pan assignment with **Minus** on its row. For a parameter, global or bypass assignment, push on **Forget parameter CC** and move the assigned knob or press its pad.
+- **Storage** uses device settings across projects and restarts. The eight row assignments are separate from 16 shared parameter, global and bypass slots. **2 / PUSH** means two shared slots are in use. A global target uses an address such as track 1, slot 1, Filter. Check that address when loading a different project.
+- **No response** can mean that the controller is still moving from learning. Stop for at least 0.6 seconds. Check the channel and CC, even on a different MIDI port. A channel and CC pair can have only one Learn assignment. Reusing it moves the assignment. **CC used by Remote** means you need another pair. Avoid CC 0, 1, 4, 6, 32, 38, 64, 96–101 and 120–127.
+- **Turn sound knob first** means you need a supported physical control. **No target / maps full** means check the target or clear a shared slot. Named plug-in mappings check the plug-in and parameter identity. For changing Sound Rack layouts use K1–K3. Pad, input, loop and submix effects and Knob FX A/B performance controls are outside global mapping.
+- **Where to test** · Return to a sound, mixer or track FX page. Named controls also work on Patterns, Song and Roll. Global controls add pages such as Steps, Motion and Looper. For a frozen track, unfreeze it before testing. Close GEN, JAMS, export and other dialogs first. Browsers and Settings do not audition mappings. Mapped CCs are consumed even where a control is inactive.
+
+MIDI Learn contributed by [righteousbanana](https://github.com/righteousbanana94).
 
 ## Using a MIDI controller
 

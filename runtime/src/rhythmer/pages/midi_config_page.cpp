@@ -61,10 +61,14 @@ void draw(Paint& p, const Snapshot& s) {
     p.fill(bar_x, top + height * first / midi_rows_shown, 2, height * shown_rows / midi_rows_shown, colour::mid, 1);
 }
 
+void cancel_learning(Context& c) {
+    if (c.midi_learning()) c.notice(ui::Icon::Din, "Learn off");
+    c.ui.midi_learn_until = 0;
+}
 void wheel(Context& c, int delta) {
     const int n = std::clamp(int(midi_shown_index(c.ui.midi_cursor % MidiRows)) + delta, 0, int(midi_rows_shown) - 1);
     const unsigned row = midi_shown_row(unsigned(n));
-    if (row != c.ui.midi_cursor) c.ui.midi_learn_until = 0;
+    if (row != c.ui.midi_cursor) cancel_learning(c);
     c.ui.midi_cursor = uint8_t(row);
 }
 void push(Context& c) { // MIDI Panic, and Learn on the Remote CC rows; the others are K1's
@@ -73,7 +77,7 @@ void push(Context& c) { // MIDI Panic, and Learn on the Remote CC rows; the othe
 }
 void nudge(Context& c, int way) { if (c.ui.midi_cursor < PanicRow) c.change_midi(c.ui.midi_cursor, way); }
 void soft(Context& c, int key) {
-    if (key == 0) { c.ui.midi_learn_until = 0; c.back(); }
+    if (key == 0) { cancel_learning(c); c.back(); }
 }
 } // namespace
 

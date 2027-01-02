@@ -8356,6 +8356,16 @@ unsigned parameter_cc_midi_jobs() {
     check(value() == 100, "named filter cutoff moves after switching away from FX page");
     message(din, 0xb1, 70, 0);
     check(value() == 100, "wrong channel does not move mapped cutoff");
+    with([](Context& c) { c.open(PageId::Song); });
+    for (auto flag : {&UiState::jam_sheet, &UiState::song_export}) {
+        with([&](Context& c) { c.ui.*flag = true; });
+        message(din, 0xb0, 70, 0);
+        check(value() == 100, "Song dialogs protect the underlying track");
+        with([&](Context& c) { c.ui.*flag = false; });
+    }
+    message(din, 0xb0, 70, 0);
+    check(value() == 0, "Song CC resumes after closing the dialog");
+    message(din, 0xb0, 70, 127);
     const int others = with([](Context& c) { c.select_track(1); return c.project.chain(1).slots[0].params[0]; });
     message(din, 0xb0, 70, 0);
     check(with([&](Context& c) { return c.project.chain(1).slots[0].params[0] == others; }), "different effect on selected track stays intact");
@@ -8367,6 +8377,12 @@ unsigned parameter_cc_midi_jobs() {
     with([](Context& c) { c.open(PageId::Rack); c.ui.fx_cursor[UiState::cursor_of(0)] = 0; c.ui.fx_row[UiState::cursor_of(0)] = 0; });
     message(usb, 0xb2, 71, 127);
     check(with([](Context& c) { return c.project.chain(0).slots[0].params[1] == 100; }), "contextual K2 turns filter resonance");
+    for (auto flag : {&UiState::loop_sheet, &UiState::map_open, &UiState::move_open}) {
+        with([&](Context& c) { c.ui.*flag = true; });
+        message(usb, 0xb2, 71, 0);
+        check(with([](Context& c) { return c.project.chain(0).slots[0].params[1] == 100; }), "modal overlay blocks K2");
+        with([&](Context& c) { c.ui.*flag = false; });
+    }
     with([](Context& c) { c.ui.settings.midi.remote_channel = 3; c.ui.settings.midi.play_cc = 72; });
     pick_row(ParameterK3Row);
     message(usb, 0xb2, 72, 0);

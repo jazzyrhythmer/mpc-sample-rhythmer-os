@@ -11,6 +11,7 @@ namespace rhythmer {
 // Contextual K cards are evaluated when the message comes, just as on the panel; they never move the cursor.
 inline bool parameter_cc_unblocked(const UiState& ui) {
     return !(ui.card.state || ui.menu || ui.history || ui.exit_open || ui.ask != UiState::Ask::None ||
+        ui.move_open || ui.map_open || ui.loop_sheet || (ui.page == PageId::Song && (ui.jam_sheet || ui.song_export)) ||
         ui.name.open() || ui.lesson || ui.picker_open || ui.sheet_open || ui.seq_held ||
         ui.erase || ui.held_step >= 0 || ui.options != UiState::Options::None || ui.levels_sheet || ui.colour_sheet ||
         ui.copying != UiState::Copying::Off);
@@ -130,7 +131,7 @@ inline FixedCcTarget locked_cc_bypass_from(const Project& p, const FixedCcTarget
 // Fixed Global targets continue to work after both the page and track change.
 // Keep browser/record/trim/chop, system settings and all open modal sheets outside this path.
 inline bool locked_parameter_cc_page(const UiState& ui) {
-    if (!parameter_cc_unblocked(ui) || ui.move_open || ui.map_open || ui.loop_sheet) return false;
+    if (!parameter_cc_unblocked(ui)) return false;
     if (parameter_cc_page(ui)) return true;
     switch (ui.page) {
     case PageId::Patterns: case PageId::Song: case PageId::Roll: case PageId::StepEdit:
