@@ -1,4 +1,4 @@
-# Rhythmer OS development build: sources and attribution
+# RHYTHMER OS 0.6.0: sources and attribution
 
 Rhythmer OS is based on **Melodee 1.1.0 by Kerem Kiliç (Ellic Studio)** and sample-base, AGPL-3.0-only. Copyright and SPDX headers remain intact. The two reserved upstream boot images are replaced with original geometric CC0 artwork. The product code is mechanically renamed to Rhythmer while serialized identity and original instrument IDs remain. The upstream sequencer, sampler voice policy, mixer, effects, drivers, recovery and project format are retained.
 

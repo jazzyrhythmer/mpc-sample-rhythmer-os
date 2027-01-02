@@ -1,6 +1,6 @@
 # RHYTHMER OS — User manual
 
-RHYTHMER OS **0.5.0** for MPC Sample. Choose a chapter from the contents, or follow [Your first groove](FIRST_GROOVE_020_EN.md) to build and save a clip from scratch.
+RHYTHMER OS **0.6.0** for MPC Sample. Choose a chapter from the contents, or follow [Your first groove](FIRST_GROOVE_020_EN.md) to build and save a clip from scratch.
 
 ## Essential controls
 
@@ -191,6 +191,61 @@ To save a User Sound:
 4. Return to **PRESETS**, open the list, select the saved **User Sound** and push / LOAD to reload it.
 
 The same slot is overwritten. User presets save instrument settings, not the song's notes or original sample files. Save the project separately and keep source samples on the card.
+
+### MIDI Learn
+
+Use an external knob to change the visible control, follow the selected track or keep one part of the mix under your hand while playing another track. A pad can switch one effect on and off.
+
+#### Start here · assign a knob to K1
+
+1. Connect the controller. For the MIDI input jack choose **MIDI port → External**. For a USB connection choose **USB**. A USB controller plugged directly into the MPC needs USB host mode. Set a knob to **Absolute CC**, channel 1, CC 71, range 0–127. The numbers below are examples. Use unused channel and CC pairs.
+2. Select a track. Press **SHIFT + Pad 8**. Turn the encoder to **MIDI** on the bottom row and push it. On **MIDI CONFIG**, check the port and look for **IN** as you move a control. The Remote channel can stay off.
+3. Turn the encoder down past the Remote and CV/sync rows to **Learn K1 CC**. Push once. While **Learning** is visible, move the external knob within **10 seconds**. Look for **Ch 1 CC 71**.
+4. Stop moving the knob for a second. Press **B1 BACK** to return to Settings, then **B1 BACK** again to return to the previous page. Turn the external knob slowly. Learning itself leaves the value alone. The next movement can jump to the knob position.
+5. On a Filter effect, K1 changes **CUTOFF**. Select another sound control row and the same knob follows its first supported sound control. It cannot choose a file or change a menu selection.
+
+![Choose MIDI on the bottom row of Settings](../runtime/docs/images/screens/midilearn-door.png)
+
+![K1 assigned to channel 1, CC 71](../runtime/docs/images/screens/midilearn-cards.png)
+
+#### Control a row or a track
+
+**Learn K1 CC**, **Learn K2 CC** and **Learn K3 CC** follow the visible sound controls. **Learn Shift+K1 CC**, **Learn Shift+K2 CC** and **Learn Shift+K3 CC** address the second set directly, without holding SHIFT. A card with no supported sound control does nothing. Try CC 72 on K2 to change **RESO** next to cutoff.
+
+**Learn track level CC** and **Learn track pan CC** follow the selected track on supported sound and mixer pages. For example, assign two faders to CC 75 and CC 76. Select track 1 to mix the drums, then track 2 to mix the bass. These are track controls, not individual kit pads.
+
+#### Follow the selected track or stay on track 1
+
+1. Select track 1 and press **SHIFT + KNOB FX**. Turn the encoder to **Filter**. If needed, push on **+**, choose the effect family and load Filter. Turn the MPC's own **K1 CUTOFF** slightly. This tells Learn exactly which parameter to use.
+2. Open **SHIFT + Pad 8 → MIDI**. Choose one of the two rows below, push the encoder and move an unused knob. Leave the knob still for a second and go back twice.
+3. For **Learn parameter CC**, try CC 70. Turn the knob on Patterns. The cutoff still moves. Select track 2. If it has Filter in the same slot, its cutoff now moves. If the slot contains Room instead, Room stays unchanged.
+4. For **Learn global CC**, first return to track 1 and turn its cutoff again. Repeat the learning steps with CC 74. Now select track 2 and turn CC 74. Return to track 1 to check its cutoff. The control addressed track 1 while you stayed on track 2.
+
+![Turn K1 on the MPC to identify Filter cutoff](../runtime/docs/images/screens/midilearn-filter.png)
+
+![Move the controller while the global row says Learning](../runtime/docs/images/screens/midilearn-global.png)
+
+Global also supports track level, pan and sends, bus returns, the master compressor and compatible track, bus or master effects. Try turning a send on the MPC before learning. Track changes can write automation when recording. Bus and master changes do not write to the selected track's Motion lane.
+
+#### Switch an effect with a pad
+
+1. Set an external pad to **Momentary CC**, for example channel 10, CC 80. Send **127 on press** and **0 on release**. A note pad plays notes. A toggle pad may need two presses.
+2. On the chosen track, bus or master effect, turn one physical effect knob. Tapping that effect's **MUTE** also selects it but changes its bypass state.
+3. Open **SHIFT + Pad 8 → MIDI → Learn FX bypass CC**. Push the encoder and press the external pad once. Release it and wait a second. Back out to the effect.
+4. Press once to bypass an active effect. Release leaves it bypassed. Press again to hear the effect. You can select another track without redirecting the pad.
+
+![Two assignments share the named mapping list. The number is a count, not a CC number](../runtime/docs/images/screens/midilearn-bypass.png)
+
+#### Cancel, remove or troubleshoot
+
+- **Cancel** with another push, a turn to a different row or **B1 BACK**. The prompt also expires after 10 seconds.
+- **Remove** a K, shifted K, track level or pan assignment with **Minus** on its row. For a parameter, global or bypass assignment, push on **Forget parameter CC** and move the assigned knob or press its pad.
+- **Storage** uses device settings across projects and restarts. The eight row assignments are separate from 16 shared parameter, global and bypass slots. **2 / PUSH** means two shared slots are in use. A global target uses an address such as track 1, slot 1, Filter. Check that address when loading a different project.
+- **No response** can mean that the controller is still moving from learning. Stop for at least 0.6 seconds. Check the channel and CC, even on a different MIDI port. A channel and CC pair can have only one Learn assignment. Reusing it moves the assignment. **CC used by Remote** means you need another pair. Avoid CC 0, 1, 4, 6, 32, 38, 64, 96–101 and 120–127.
+- **Turn sound knob first** means you need a supported physical control. **No target / maps full** means check the target or clear a shared slot. Named plug-in mappings check the plug-in and parameter identity. For changing Sound Rack layouts use K1–K3. Pad, input, loop and submix effects and Knob FX A/B performance controls are outside global mapping.
+- **Where to test** · Return to a sound, mixer or track FX page. Named controls also work on Patterns, Song and Roll. Global controls add pages such as Steps, Motion and Looper. Close GEN, JAMS, export and other dialogs first. Browsers and Settings do not audition mappings. Mapped CCs are consumed even where a control is inactive.
+
+MIDI Learn contributed by [righteousbanana](https://github.com/righteousbanana94).
 
 ### Put MIDI FX before the instrument
 

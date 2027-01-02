@@ -1,20 +1,34 @@
-# RHYTHMER OS 0.6.0 · Test build
+# RHYTHMER OS 0.6.0 for MPC Sample
 
 ## MIDI Learn
 
-Thanks to [righteousbanana](https://github.com/righteousbanana94) for contributing and testing MIDI Learn, global parameter control and momentary FX bypass.
+Keep a bass filter under one hand while you play drums on another track. Turn the cutoff knob on the MPC, then open **SHIFT + Pad 8 → MIDI → Learn global CC**. Push the encoder and move an external knob within ten seconds.
 
-- Map absolute MIDI knobs to K1–K3, their shifted controls, or the selected track’s volume and pan.
-- Follow the selected track with a compatible parameter or lock a CC to a specific target. Switch tracks without losing control of the original effect.
-- Toggle a track, bus or master effect from a momentary CC pad. The release message leaves the effect alone.
+- **Knobs and faders** — Map K1–K3, their shifted controls, track level and pan.
+- **Learn parameter CC** — Follow a matching sound or effect on the selected track.
+- **Learn global CC** — Keep controlling the original track, bus or master as you move around the project.
+- **Learn FX bypass CC** — Switch an effect with a momentary CC pad. Each press toggles the effect. Releasing the pad leaves it unchanged.
 
-[Setup and limits](../runtime/docs/guide/midi-and-sync.md#learning-external-knobs-absolute-cc)
+The eight control rows and 16 shared parameter, global and bypass assignments are saved in device settings. [Follow the illustrated MIDI Learn guide](https://jazzyrhythmer.github.io/mpc-sample/manual/#midi-learn).
 
-## Integration and reliability
+**Contributor credit** — Special thanks to [righteousbanana](https://github.com/righteousbanana94) for contributing the MIDI Learn implementation and tests, including global CC control and FX bypass. The contributor used ChatGPT to assist with implementation and testing.
 
-Based on [Melodee 1.1.0](https://github.com/keremimo/melodee-sample/releases/tag/v1.1.0) by Kerem Kiliç (Ellic Studio). Includes sidechain inputs for compatible CLAP and VST2 effects, longer effect tails, independent Free clip recording, Roll pad lighting, scene follow and tap tempo improvements. iPhone pairing data now lives in the card’s Rhythmer/iPhone folder. Remove it before sharing the card.
+## Recording and effects
 
-Leaving MIDI Config cancels learning. Loading another project clears the last touched target while preserving saved assignments.
+- Record a Free clip independently while other tracks play.
+- Route a track or bus into the sidechain of a compatible CLAP or VST2 effect.
+- Let longer effect tails ring out. Press STOP while already stopped to silence them.
+- Improvements to Roll pad lighting, scene follow and tap tempo.
 
-The plug-in loader now keeps the instance created by the device module host. This restores the intended loading path for Schwung modules.
-The quick-control page skips empty knob positions in partially filled plug-in rows.
+## Fixes
+
+- Improved Schwung module loading and handling of empty plug-in controls.
+- Leaving MIDI Config cancels learning. Protected dialogs block mapped parameter changes. Opening a project clears the last touched target and preserves saved mappings.
+
+## Installation
+
+Back up your entire card, then use the **full 0.6.0 SD ZIP**. [Installation and firmware compatibility](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Manual](https://jazzyrhythmer.github.io/mpc-sample/manual/)
+
+Supported stock firmware includes **1.3.0.12, 1.4.0.7 and 1.4.0.8**. If you use iPhone tethering, remove the card’s `Rhythmer/iPhone` pairing data before sharing the card.
+
+Built on [Melodee 1.1.0](https://github.com/keremimo/melodee-sample/releases/tag/v1.1.0) by Kerem Kiliç (Ellic Studio). Thanks to the original engine authors and open-source contributors.

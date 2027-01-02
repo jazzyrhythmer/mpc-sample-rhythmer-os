@@ -1,6 +1,6 @@
 # Install RHYTHMER OS for MPC Sample
 
-Download the [full 0.5.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip) and its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip.sha256). Stop playback, finish saving, and back up the entire card. Verify the archive before extracting it. Merge the supplied Rhythmer folder with the existing one and keep your project and sample files. If you use a boot manager, read the boot manager section before copying anything.
+Download the [full 0.6.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SD.zip) and its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SD.zip.sha256). Stop playback, finish saving, and back up the entire card. Verify the archive before extracting it. Merge the supplied Rhythmer folder with the existing one and keep your project and sample files. If you use a boot manager, read the boot manager section before copying anything.
 
 Open `Documentation/quickstart.html` on your computer for First Groove and the update video. The complete offline manual is in `Documentation/index.html`.
 

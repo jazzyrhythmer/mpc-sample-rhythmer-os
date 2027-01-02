@@ -1,6 +1,6 @@
 # Your first groove with RHYTHMER OS.
 
-RHYTHMER OS **0.5.0** for MPC Sample · 140 BPM · C minor · 4/4. Rebuild the original loop, save it and try a separate performance version. Use the chapter times in the video to repeat a passage. The film uses the MPC Sample application running on ARM64 with scripted inputs. The soundtrack uses the original stems. Use the tables below to enter the notes.
+RHYTHMER OS **0.6.0** for MPC Sample · 140 BPM · C minor · 4/4. Rebuild the original loop, save it and try a separate performance version. Use the chapter times in the video to repeat a passage. The film uses the MPC Sample application running on ARM64 with scripted inputs. The soundtrack uses the original stems. Use the tables below to enter the notes.
 
 ## Before you start
 

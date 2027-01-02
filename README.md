@@ -4,12 +4,12 @@ Turn your MPC Sample into an exploratory groovebox: diverse synth engines, hands
 
 **[DOWNLOAD & INSTALL](https://jazzyrhythmer.github.io/mpc-sample/installer/)** · **[FIRST GROOVE GUIDE](https://jazzyrhythmer.github.io/mpc-sample/manual/quickstart.html)** · **[READ THE MANUAL](https://jazzyrhythmer.github.io/mpc-sample/manual/)** · **[WEBSITE](https://jazzyrhythmer.github.io/mpc-sample/)**
 
-**RHYTHMER OS 0.6.0 test build** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v1.1.0 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
+**RHYTHMER OS 0.6.0** — free and open-source custom firmware by **jazzy rhythmer**, built on **Melodee v1.1.0 by Kerem Kiliç (Ellic Studio)** and the work of the original engine authors.
 
 
-MIDI Learn and FX bypass control by [righteousbanana](https://github.com/righteousbanana94). See the [MIDI guide](runtime/docs/guide/midi-and-sync.md).
+MIDI Learn and FX bypass control by [righteousbanana](https://github.com/righteousbanana94). [MIDI Learn guide](https://jazzyrhythmer.github.io/mpc-sample/manual/#midi-learn) · [Release notes](docs/RELEASE-0.6.0.md).
 
-## Previous release · RHYTHMER OS 0.5.0
+## Performance walkthrough · 0.5.0
 
 [![Watch the 0.5.0 update on MPC Sample](assets/preview/update-050.jpg)](https://jazzyrhythmer.github.io/mpc-sample/#update-050)
 
@@ -17,7 +17,7 @@ MIDI Learn and FX bypass control by [righteousbanana](https://github.com/righteo
 
 **26 engine entries · 70 complete kits · MPC Sample 1.4 support.**
 
-[Download & installation](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Current manual](https://jazzyrhythmer.github.io/mpc-sample/manual/) · [Release notes and downloads](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/tag/v0.5.0)
+[Download & installation](https://jazzyrhythmer.github.io/mpc-sample/installer/) · [Current manual](https://jazzyrhythmer.github.io/mpc-sample/manual/) · [Release notes and downloads](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/tag/v0.6.0)
 
 ## Your first groove with RHYTHMER OS.
 
@@ -339,19 +339,19 @@ GEN can assign a kit and three complementary melodic roles to a chosen four-trac
 
 ## Install RHYTHMER OS
 
-Back up your card first. [Download the 0.5.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip) · [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SD.zip.sha256)
+Back up your card first. [Download the 0.6.0 SD ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SD.zip) · [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SD.zip.sha256)
 
 Open `Documentation/quickstart.html` on your computer after extracting the ZIP to watch both videos offline.
 
 Use the **complete SD ZIP** from the [installation page](https://jazzyrhythmer.github.io/mpc-sample/installer/). It includes the app, plug-ins, kits, preset catalogue and current guides. Check the matching SHA-256 before copying the contents to the card root.
 
-Target: **MPC Sample AC50 with stock firmware 1.3.0.12, 1.4.0.7 or 1.4.0.8**. On 1.4, enable Developer Mode before direct installation. Back up the entire card first. Use the full SD ZIP for 0.5.0 so the app, plug-ins and catalogue match. Source archives contain corresponding code, not installers.
+Target: **MPC Sample AC50 with stock firmware 1.3.0.12, 1.4.0.7 or 1.4.0.8**. On 1.4, enable Developer Mode before direct installation. Back up the entire card first. Use the full SD ZIP for 0.6.0 so the app, plug-ins and catalogue match. Source archives contain corresponding code, not installers.
 
 [Installation / stock-app recovery](docs/SD_CARD_GUIDE.md) · [Release files and notes](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases)
 
 ## Source, credits and contributing
 
-This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild the current SD package, use the [matching 0.5.0 source ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SOURCE.zip), verify its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.5.0/RHYTHMER-OS-0.5.0-SOURCE.zip.sha256) and follow [BUILD-0.5.0.md](docs/BUILD-0.5.0.md). GitHub’s automatic tag archives contain the initial 0.5.0 snapshot.
+This repository contains the OS integration, runtime and corresponding port sources. The [engine-port repository](https://github.com/jazzyrhythmer/mpc-sample-engine-ports) provides the engine-focused view. To rebuild the current SD package, use the [matching 0.6.0 source ZIP](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SOURCE.zip), verify its [SHA-256](https://github.com/jazzyrhythmer/mpc-sample-rhythmer-os/releases/download/v0.6.0/RHYTHMER-OS-0.6.0-SOURCE.zip.sha256) and follow [BUILD-0.6.0.md](docs/BUILD-0.6.0.md).
 
 Original engine names, licences and author credits are preserved. The current catalogue exposes 3,896 sound selections across 34 source views; original names and source credits are retained. External Sequential / Erica / Hrtl banks are excluded. [Original preset provenance](docs/ORIGINAL_PRESET_AUDIT_KO.md) · [Rhythmer presets](docs/RHYTHMER_PRESETS.md).
 
