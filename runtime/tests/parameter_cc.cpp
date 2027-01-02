@@ -65,6 +65,15 @@ int main() {
     for (unsigned i=0; i<16; ++i) assert(restored.parameter_cc.learn_fixed(1,70+i,t));
     assert(!restored.parameter_cc.learn_fixed(1,90,t));
     assert(restored.parameter_cc.learn_fixed(1,85,plugin) && restored.parameter_cc.fixed_count()==16);
+    restored.midi.remote_channel=5; restored.midi.play_cc=99; restored.midi.sync_in=MidiSync::Clock;
+    assert(restored.parameter_cc.learn(0, 3, 92) && restored.parameter_cc.count()==17);
+    restored.parameter_cc.clear();
+    assert(restored.parameter_cc.count()==0 && restored.parameter_cc.fixed_count()==0);
+    Settings cleared; cleared.read(restored.text());
+    assert(cleared.parameter_cc.count()==0 && cleared.midi.remote_channel==5 &&
+           cleared.midi.play_cc==99 && cleared.midi.sync_in==MidiSync::Clock);
+    assert(midi_row_shown(ClearParameterLearnRow) && midi_row_choices(ClearParameterLearnRow)==0 &&
+           std::string(midi_row_name(ClearParameterLearnRow))=="Clear all MIDI Learn");
     restored.reset_factory(); assert(restored.parameter_cc.fixed_count()==0);
     UiState ui; ui.page=PageId::Stage;
     assert(parameter_cc_page(ui));

@@ -8,10 +8,11 @@ Keep a bass filter under one hand while you play drums on another track. Turn th
 - **Learn parameter CC** — Follow a matching sound or effect on the selected track.
 - **Learn global CC** — Keep controlling the original track, bus or master as you move around the project.
 - **Learn FX bypass CC** — Switch an effect with a momentary CC pad. Each press toggles the effect. Releasing the pad leaves it unchanged.
+- **Clear all MIDI Learn** — Remove all learned assignments in one confirmation without changing Remote CC, channels or sync.
 
 The eight control rows and 16 shared parameter, global and bypass assignments are saved in device settings. [Follow the illustrated MIDI Learn guide](https://jazzyrhythmer.github.io/mpc-sample/manual/#midi-learn).
 
-**Contributor credit** — Special thanks to [righteousbanana](https://github.com/righteousbanana94) for contributing the MIDI Learn implementation and tests, including global CC control and FX bypass. The contributor used ChatGPT to assist with implementation and testing.
+**Contributor credit** — Special thanks to [righteousbanana](https://github.com/righteousbanana94) for contributing the MIDI Learn implementation and tests, including global CC control, FX bypass and Clear all MIDI Learn. The contributor used ChatGPT to assist with implementation and testing.
 
 ## Recording and effects
 

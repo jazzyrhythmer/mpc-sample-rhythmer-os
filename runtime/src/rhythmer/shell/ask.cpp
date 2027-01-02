@@ -145,6 +145,14 @@ void do_asked(Context& c, UiState::Ask kind) {
     if (kind == UiState::Ask::EraseKeyEvents) erase_key_events(c, int(ui.ask_target));
     else if (kind == UiState::Ask::EraseLane) c.clear_lane(int(ui.ask_target));
     else if (kind == UiState::Ask::ResetSettings) c.reset_settings();
+    else if (kind == UiState::Ask::ClearParameterLearn) {
+        ui.settings.parameter_cc.clear();
+        ui.midi_learn_until = 0;
+        ui.midi_learn_row = 0;
+        c.last_parameter_cc_target = {};
+        if (c.store) c.store->save_settings(ui.settings.text());
+        c.notice(ui::Icon::Din, "MIDI Learn cleared");
+    }
     else if (kind == UiState::Ask::NewProject) c.start_new_project(false, app_profile().stock_projects && ui.ask_target != 3); // 3: left as last saved
     else if (kind == UiState::Ask::ClearLoop) { looper_do(c, looper::Do::Clear, unsigned(ui.ask_target)); c.notice(ui::Icon::Trash, "L" + std::to_string(ui.ask_target + 1) + " cleared"); }
     else if (kind == UiState::Ask::LooperOff) set_looper(c, false);
@@ -329,6 +337,7 @@ std::string ask_title(const Project& project, const UiState& ui) {
     case UiState::Ask::EraseKeyEvents: return "Erase " + key_label(t, int(ui.ask_target)) + " events?";
     case UiState::Ask::EraseLane: return "Erase " + lane_name(t, int(ui.ask_target), &project) + " motion?";
     case UiState::Ask::ResetSettings: return "Reset factory settings?";
+    case UiState::Ask::ClearParameterLearn: return "Clear all MIDI Learn?";
     case UiState::Ask::EnableFullSends: return "Switch to FULL?";
     case UiState::Ask::ProjectChanges: return "Save your changes?";
     case UiState::Ask::OverwriteProject: return "Replace this project?";
@@ -376,6 +385,7 @@ std::string ask_detail(const Project& project, const UiState& ui, const Pattern&
         return std::to_string(count) + (count == 1 ? " punch" : " punches") + where + " go.";
     }
     if (ui.ask == UiState::Ask::ResetSettings) return "Every setting as Rhythmer comes; projects stay.";
+    if (ui.ask == UiState::Ask::ClearParameterLearn) return "Learned knobs and FX pads go; other MIDI settings stay.";
     if (ui.ask == UiState::Ask::TakeCardBack) return "What the computer was writing may be lost.";
     if (ui.ask == UiState::Ask::ClearLoop) return "Its audio and its undo go.";
     if (ui.ask == UiState::Ask::LooperOff) return "Every loop goes, and L1-L4 with them.";

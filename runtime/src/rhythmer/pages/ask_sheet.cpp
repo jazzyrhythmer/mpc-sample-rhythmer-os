@@ -114,6 +114,12 @@ bool ask_words(const Snapshot& s, AskWords& words) {
         sheet.chip = "BASIC > FULL"; sheet.chip_colour = colour::text;
         verb = "ENABLE FULL"; verb_glyph = Icon::Check; accent = colour::text;
         break;
+    case Ask::ClearParameterLearn:
+        sheet.icon = Icon::Undo;
+        sheet.title = "Clear all MIDI Learn?";
+        sheet.lines = {"Learned knobs and FX pads go.", "Other MIDI settings stay."};
+        verb = "CLEAR"; verb_glyph = Icon::Check;
+        break;
     case Ask::ResetSettings:
         sheet.icon = Icon::Undo;
         sheet.title = "Reset the settings?";

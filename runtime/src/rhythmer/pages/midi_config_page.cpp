@@ -17,6 +17,7 @@
 #include "rhythmer/pages/common.h"
 #include "rhythmer/ui/widgets.h"
 #include "rhythmer/pages/pages.h"
+#include "rhythmer/shell/ask.h"
 #include "rhythmer/shell/midi_config_rows.h"
 #include <algorithm>
 
@@ -73,9 +74,13 @@ void wheel(Context& c, int delta) {
 }
 void push(Context& c) { // MIDI Panic, and Learn on the Remote CC rows; the others are K1's
     if (c.ui.midi_cursor == PanicRow) c.midi_panic();
+    else if (c.ui.midi_cursor == ClearParameterLearnRow) {
+        c.ui.midi_learn_until = 0; // no incoming CC can learn while the question is open
+        ask(c, UiState::Ask::ClearParameterLearn, 0);
+    }
     else if (midi_row_learns(c.ui.midi_cursor) || midi_row_parameter_learns(c.ui.midi_cursor)) c.midi_learn(c.ui.midi_cursor);
 }
-void nudge(Context& c, int way) { if (c.ui.midi_cursor < PanicRow) c.change_midi(c.ui.midi_cursor, way); }
+void nudge(Context& c, int way) { if (c.ui.midi_cursor < ClearParameterLearnRow) c.change_midi(c.ui.midi_cursor, way); }
 void soft(Context& c, int key) {
     if (key == 0) { cancel_learning(c); c.back(); }
 }

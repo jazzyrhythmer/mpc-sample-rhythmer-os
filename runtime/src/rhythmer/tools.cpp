@@ -104,6 +104,7 @@
 #include "rhythmer/shell/shell.h"
 #include "rhythmer/shell/song_take.h"
 #include "rhythmer/shell/midi_config_rows.h"
+#include "rhythmer/shell/parameter_cc_binding.h"
 #include "rhythmer/ui/app_look.h"
 #include "rhythmer/ui/boot.h"
 #include "rhythmer/ui/shades.h"
@@ -8313,7 +8314,7 @@ unsigned parameter_cc_midi_jobs() {
         packet.bytes[0] = uint8_t(status); packet.bytes[1] = uint8_t(a); packet.bytes[2] = uint8_t(b);
         shell.midi(port, packet, now);
     };
-    auto pick_row = [&](unsigned row) {
+    auto navigate_row = [&](unsigned row) {
         with([&](Context& c) { c.open(PageId::MidiConfig); c.ui.midi_cursor = MidiPortRow; });
         for (unsigned i = 0; i < midi_shown_index(row); ++i) {
             SurfaceEvent e; e.input.kind = SurfaceInput::Kind::Control;
@@ -8321,6 +8322,9 @@ unsigned parameter_cc_midi_jobs() {
             shell.surface(e, now += 20);
         }
         check(with([&](Context& c) { return c.ui.midi_cursor == row; }), "physical encoder selects exact MIDI row");
+    };
+    auto pick_row = [&](unsigned row) {
+        navigate_row(row);
         press(B::WheelPush);
         check(with([](Context& c) { return c.midi_learning(); }), "Push starts learn");
     };
@@ -8525,7 +8529,38 @@ unsigned parameter_cc_midi_jobs() {
     with([](Context& c) { c.open(PageId::Project); });
     message(usb, 0xb9, 81, 127); message(usb, 0xb9, 81, 0);
     check(bypass(master_chain)==master1, "FX pad suppressed on project browser");
-    if (!failed) std::puts("Parameter MIDI Learn global dispatch ok");
+    // Clear all uses the real row and confirmation, not a cursor or map reset shortcut.
+    with([](Context& c) {
+        const auto relative = fixed_cc_builtin_target(c.project, 0, {Binding::Kind::FxParam, 0, 0, 100, 50});
+        c.ui.settings.parameter_cc.learn_fixed(2, 89, relative);
+    });
+    const auto settings_before = with([](Context& c) { return c.ui.settings.text(); });
+    const auto expected_cleared_settings = with([](Context& c) { Settings expected = c.ui.settings; expected.parameter_cc.clear(); return expected.text(); });
+    const auto map_count = with([](Context& c) { return c.ui.settings.parameter_cc.count(); });
+    check(map_count >= 6, "clear fixture has multiple contextual, relative, global and bypass maps");
+    check(std::string(midi_row_name(ClearParameterLearnRow)) == "Clear all MIDI Learn" &&
+          !midi_row_choices(ClearParameterLearnRow), "clear row visible and push-only");
+    navigate_row(ClearParameterLearnRow);
+    press(B::WheelPush);
+    check(with([](Context& c) { return c.ui.ask == UiState::Ask::ClearParameterLearn && !c.midi_learning(); }), "clear all requires confirmation");
+    press(B::TopLeft);
+    check(with([&](Context& c) { return c.ui.ask == UiState::Ask::None && c.ui.settings.text() == settings_before; }), "CANCEL preserves all mappings and settings");
+    press(B::WheelPush);
+    check(with([](Context& c) { return c.ui.ask == UiState::Ask::ClearParameterLearn; }), "clear asks again");
+    press(B::TopRight);
+    check(with([&](Context& c) {
+        Settings restored; restored.read(c.ui.settings.text());
+        return c.ui.ask == UiState::Ask::None && c.ui.settings.parameter_cc.count() == 0 &&
+            restored.parameter_cc.count() == 0 && c.ui.settings.text() == expected_cleared_settings &&
+            !c.midi_learning() && !c.last_parameter_cc_target.valid();
+    }), "CLEAR removes all learned maps, survives serialization, preserves all other settings");
+    with([](Context& c) { c.open(PageId::Patterns); });
+    const auto old_cutoff = cutoff(0);
+    const auto old_bypass = bypass(master_chain);
+    message(usb, 0xb0, 74, old_cutoff == 0 ? 127 : 0);
+    message(usb, 0xb9, 81, 127);
+    check(cutoff(0) == old_cutoff && bypass(master_chain) == old_bypass, "cleared global knob and FX pad no longer act");
+    if (!failed) std::puts("Parameter MIDI Learn global dispatch and clear-all ok");
     return failed;
 }
 

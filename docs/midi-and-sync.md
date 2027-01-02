@@ -4,7 +4,7 @@ Previous: [Mixer and effects](mixer-and-effects.md) · [Contents](../GUIDE.md) �
 
 Press **SHIFT** + **Pad 8**, then open **MIDI**. Turn the encoder to a row.
 **K1** sets it: its card shows the row's name and value. **−** / **+** step
-it one value at a time. **MIDI panic** and **Reset factory settings** are
+it one value at a time. **MIDI panic** and **Clear all MIDI Learn** are
 done with **Push**. **B1** goes back. The header lights **IN** and **OUT**
 as MIDI passes.
 
@@ -30,7 +30,7 @@ as MIDI passes.
 | CV/sync out | On or off: clock pulses on the sync output. **CV/sync base** (1–8) and **CV/sync division** (1–24) set how many a quarter note. |
 | Parameter, Knob FX and Fader takeover | As in Settings, **KNOBS**: Pickup, Scaled or Instant |
 | MIDI panic | Push: ends every note on every channel and port |
-| Reset factory settings | Push, then **B3** to reset or **B1** to keep. Your starred sounds and Basic or Full are kept. |
+| Clear all MIDI Learn | After Forget parameter CC, push the encoder. B1 cancels. B3 removes learned assignments across projects. Remote CC, channels and sync stay unchanged. |
 
 - **MIDI in**: notes, pressure, CC 1 (mod wheel), the pitch wheel, the
   sustain pedal and other CCs, and All Notes Off, on every page and every

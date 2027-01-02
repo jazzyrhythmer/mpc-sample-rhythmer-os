@@ -18,7 +18,7 @@ namespace rhythmer {
 enum MidiRow : uint8_t {
     MidiPortRow, InChannelRow, OutChannelRow, TrackChannelRow, TrackInRow, PadInRow, ScaleKeysRow, PadOutRow, SyncInRow, SyncOutRow, ThruRow,
     ProgramChangeRow, SendProgramRow, RemoteChannelRow, TrackCcRow, PatternCcRow, SceneCcRow, PlayCcRow, RecordCcRow, LoopRecordCcRow, LoopPlayCcRow, LoopUndoCcRow, LoopNextCcRow, PresetCcRow, PresetKnobRow, CvOutRow, CvBaseRow, CvDivisionRow, KnobTakeoverRow, KnobFxTakeoverRow, FaderTakeoverRow, ParameterK1Row, ParameterK2Row, ParameterK3Row,
-    ParameterShiftK1Row, ParameterShiftK2Row, ParameterShiftK3Row, ParameterLevelRow, ParameterPanRow, FixedParameterLearnRow, GlobalParameterLearnRow, FxBypassLearnRow, FixedParameterForgetRow, PanicRow, ResetRow,
+    ParameterShiftK1Row, ParameterShiftK2Row, ParameterShiftK3Row, ParameterLevelRow, ParameterPanRow, FixedParameterLearnRow, GlobalParameterLearnRow, FxBypassLearnRow, FixedParameterForgetRow, ClearParameterLearnRow, PanicRow, ResetRow,
     MidiRows
 };
 
@@ -48,12 +48,13 @@ inline const char* midi_row_name(unsigned row) {
                                       "Remote loop undo CC", "Remote next loop CC", "Remote preset CC", "Remote preset knob", "CV/sync out", "CV/sync base", "CV/sync division", "Parameter takeover",
                                       "Knob FX takeover", "Fader takeover", "Learn K1 CC", "Learn K2 CC", "Learn K3 CC",
                                       "Learn Shift+K1 CC", "Learn Shift+K2 CC", "Learn Shift+K3 CC",
-                                      "Learn track level CC", "Learn track pan CC", "Learn parameter CC", "Learn global CC", "Learn FX bypass CC", "Forget parameter CC", "MIDI panic", "Reset factory settings"};
+                                      "Learn track level CC", "Learn track pan CC", "Learn parameter CC", "Learn global CC", "Learn FX bypass CC", "Forget parameter CC", "Clear all MIDI Learn", "MIDI panic", "Reset factory settings"};
     return names[row % MidiRows];
 }
 
 inline std::string midi_row_value(const Settings& s, const Track& track, unsigned row) {
     const auto& m = s.midi;
+    if (row == ClearParameterLearnRow) return std::to_string(s.parameter_cc.count()) + " / PUSH";
     if (midi_row_contextual_cc(row)) return s.parameter_cc.text(row - ParameterK1Row);
     if (row == FixedParameterLearnRow || row == GlobalParameterLearnRow || row == FxBypassLearnRow || row == FixedParameterForgetRow) return std::to_string(s.parameter_cc.fixed_count()) + " / PUSH";
     switch (row) {
@@ -161,7 +162,7 @@ inline unsigned midi_row_choices(unsigned row) {
     case CvBaseRow: return 8;
     case CvDivisionRow: return 24;
     case KnobTakeoverRow: case KnobFxTakeoverRow: case FaderTakeoverRow: return unsigned(Takeover::Count);
-    case PanicRow: case ResetRow: return 0;
+    case ClearParameterLearnRow: case PanicRow: case ResetRow: return 0;
     default: return row < MidiRows ? 2 : 0; // On / Off
     }
 }

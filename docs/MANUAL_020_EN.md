@@ -240,10 +240,20 @@ Global also supports track level, pan and sends, bus returns, the master compres
 
 - **Cancel** with another push, a turn to a different row or **B1 BACK**. The prompt also expires after 10 seconds.
 - **Remove** a K, shifted K, track level or pan assignment with **Minus** on its row. For a parameter, global or bypass assignment, push on **Forget parameter CC** and move the assigned knob or press its pad.
-- **Storage** uses device settings across projects and restarts. The eight row assignments are separate from 16 shared parameter, global and bypass slots. **2 / PUSH** means two shared slots are in use. A global target uses an address such as track 1, slot 1, Filter. Check that address when loading a different project.
+- **Storage** uses device settings across projects and restarts. The eight row assignments are separate from 16 shared parameter, global and bypass slots. On the parameter Learn rows, **2 / PUSH** means two shared slots are in use. A global target uses an address such as track 1, slot 1, Filter. Check that address when loading a different project.
 - **No response** can mean that the controller is still moving from learning. Stop for at least 0.6 seconds. Check the channel and CC, even on a different MIDI port. A channel and CC pair can have only one Learn assignment. Reusing it moves the assignment. **CC used by Remote** means you need another pair. Avoid CC 0, 1, 4, 6, 32, 38, 64, 96–101 and 120–127.
 - **Turn sound knob first** means you need a supported physical control. **No target / maps full** means check the target or clear a shared slot. Named plug-in mappings check the plug-in and parameter identity. For changing Sound Rack layouts use K1–K3. Pad, input, loop and submix effects and Knob FX A/B performance controls are outside global mapping.
 - **Where to test** · Return to a sound, mixer or track FX page. Named controls also work on Patterns, Song and Roll. Global controls add pages such as Steps, Motion and Looper. Close GEN, JAMS, export and other dialogs first. Browsers and Settings do not audition mappings. Mapped CCs are consumed even where a control is inactive.
+
+#### Clear all MIDI Learn
+
+1. Press **SHIFT + Pad 8**, open **MIDI** and scroll past **Forget parameter CC** to **Clear all MIDI Learn**.
+2. Check the total before you press the encoder. It includes K1–K3, their shifted controls, track level and pan, parameter and global mappings, and FX bypass pads across all projects.
+3. Press **B1 CANCEL** to keep everything or **B3 CLEAR** to remove all learned assignments. The count returns to zero. This cannot be undone. Remote CC settings, MIDI channels, sync and project files stay unchanged.
+
+![The total includes all learned controls.](../runtime/docs/images/screens/midilearn-clear.png)
+
+![B1 cancels. B3 clears all MIDI Learn assignments.](../runtime/docs/images/screens/midilearn-confirm.png)
 
 MIDI Learn contributed by [righteousbanana](https://github.com/righteousbanana94).
 

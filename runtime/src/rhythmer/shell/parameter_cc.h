@@ -86,6 +86,12 @@ struct ParameterCcMap {
         for (const auto& m : fixed) if (m.key) ++n;
         return n;
     }
+    unsigned count() const {
+        unsigned n = fixed_count();
+        for (auto k : keys) if (k) ++n;
+        return n;
+    }
+    void clear() { *this = {}; }
     bool set_fixed(unsigned key, const FixedCcTarget& target) {
         if (!parameter_cc_key_valid(key) || !target.valid()) return false;
         unsigned n = 0;

@@ -101,7 +101,7 @@ void Context::midi_release_all() {
 }
 
 void Context::change_midi(unsigned row, int way) {
-    if (row >= PanicRow) return;
+    if (row >= ClearParameterLearnRow) return;
     if (midi_row_parameter_learns(row)) {
         if (way < 0 && midi_row_contextual_cc(row)) { ui.midi_learn_until = 0; ui.settings.parameter_cc.set(row - ParameterK1Row, 0); notice(ui::Icon::Din, "CC cleared"); if (store) store->save_settings(ui.settings.text()); }
         return;
@@ -112,7 +112,7 @@ void Context::change_midi(unsigned row, int way) {
 }
 
 void Context::set_midi(unsigned row, unsigned value) {
-    if (row >= PanicRow || midi_row_choice(ui.settings, track(), row) == value) return;
+    if (row >= ClearParameterLearnRow || midi_row_choice(ui.settings, track(), row) == value) return;
     midi_row_set(ui.settings, track(), row, value);
     if (row == TrackChannelRow || row == TrackInRow) dirty = true; // the project keeps them
     settings_save_at = std::max<uint32_t>(now, 1) + 1000; // pots move in many steps: the card gets the last
