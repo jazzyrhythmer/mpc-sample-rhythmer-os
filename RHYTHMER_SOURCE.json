@@ -1,6 +1,6 @@
 {
   "product": "RHYTHMER OS",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engine_entries": 26,
   "source_views": 34,
   "kits": 70,
@@ -8,6 +8,6 @@
   "catalog_sha256": "62dd440cd7ebde2db8870849ed1829264aa150f0c5f0e7d4c050a20b7074f4ac",
   "source_layout": "Matching application runtime and per-library release-ports source snapshots",
   "source_adjustments": "SOURCE-ADJUSTMENTS.json",
-  "melodee_version": "1.0.3",
-  "melodee_commit": "da7e34bf"
+  "melodee_version": "1.1.0",
+  "melodee_commit": "a8824c66"
 }

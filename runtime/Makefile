@@ -212,3 +212,15 @@ iphone: $(IPHONE)
 $(IPHONE): tools/iphone/build.py tools/iphone/iphone_link.cpp tools/iphone/libusb/config.h src/rhythmer/net/phone_frames.h \
         src/rhythmer/net/phone_state.h src/rhythmer/dependencies.py
 	python3 tools/iphone/build.py build/iphone
+
+# Every object of the binary but main.cpp's, for the tests that link Rhythmer's own (tests/sources.py): the linker takes
+# what a test needs, so no test lists what its sources depend on. Thin: the objects' paths, not a copy. Last here, with
+# all of OBJECTS known.
+ifndef APP_DIR
+TEST_ARCHIVE := build/rhythmer-objects.a
+all: $(TEST_ARCHIVE)
+$(TEST_ARCHIVE): $(filter-out build/obj/main.o,$(OBJECTS))
+	@rm -f $@
+	@echo 'ar rcsT $@ ($(words $^) objects)'
+	@ar rcsT $@ $^
+endif

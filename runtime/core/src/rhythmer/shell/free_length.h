@@ -6,10 +6,11 @@
 #include <cstdint>
 
 // Free length (2026-11-18). An empty pattern starts Free (Pattern::free): K1 shows Free, below 1 bar. A Seq Record
-// take on it, with no notes on another track playing with it, grows it a bar at a time: the bar playing and the
+// take on it, with no notes on another track playing with it or Free picked by hand on it (Pattern::free_alone, issue
+// 204), grows it a bar at a time: the bar playing and the
 // next are always in it. The take ends at the end of the bar playing; pressed in the first eighth of a bar after
 // the first, at that bar line, and what was played since moves to the top. With notes on another track playing
-// with it, the take is as long as the longest of them, and lines up with it (shell/sequences.h). An audio track's
+// with it, a new pattern's take is as long as the longest of them, and lines up with it (shell/sequences.h). An audio track's
 // take on an empty Free pattern grows the same way from its pattern's top, and ends at the same line; what it
 // recorded past that line stays in its file (D13-B). Pure, for the shell, the cards and the tests.
 namespace rhythmer {
@@ -30,17 +31,17 @@ inline ColumnFit column_fit(const Project& project, const PatternBank& patterns,
 }
 
 // What K1 shows for a pattern: Free (0), else the ticks a take on it would get.
-inline uint32_t free_shown(const Pattern& pattern, uint32_t column) { return pattern.is_free() ? column : pattern.length; }
-// K1 offers Free: the pattern is empty and no other track has notes in its sequence.
-inline bool free_offered(const Pattern& pattern, uint32_t column) { return pattern.empty() && !column; }
+inline uint32_t free_shown(const Pattern& pattern, uint32_t column) { return pattern.grows_alone() ? 0 : pattern.is_free() ? column : pattern.length; }
+// K1 offers Free: the pattern is empty (issue 204: beside other tracks' notes too).
+inline bool free_offered(const Pattern& pattern) { return pattern.empty(); }
 
 // A take on an audio track's pattern (D13-B): over the take it has, one pass that replaces it; empty and Free with
-// no notes on another track in its sequence, Free (it grows a bar at a time, as a take of notes does); else one pass
+// no notes on another track in its sequence, or Free picked by hand, Free (it grows a bar at a time, as a take of notes does); else one pass
 // of the length free_shown() gives.
 enum class AudioTakeKind : uint8_t { Pass, Replaces, Free };
 inline AudioTakeKind audio_take_kind(const Pattern& pattern, uint32_t column) {
     if (pattern.audio.used()) return AudioTakeKind::Replaces;
-    return pattern.is_free() && !column ? AudioTakeKind::Free : AudioTakeKind::Pass;
+    return pattern.is_free() && !free_shown(pattern, column) ? AudioTakeKind::Free : AudioTakeKind::Pass;
 }
 
 // The length a growing take needs at `position` (ticks from its top): the bar playing and the next, `most` at most.

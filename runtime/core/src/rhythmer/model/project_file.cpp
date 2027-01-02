@@ -359,7 +359,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             const auto& pattern = patterns.at[t][p];
             bool plain = pattern.length == 16 * sixteenth_ticks && pattern.division == Division::Sixteenth && pattern.events.empty() &&
                          pattern.motion.empty() && pattern.lanes.empty() && pattern.feel == Feel {} && pattern.euclids.empty() &&
-                         pattern.punches.empty() && !pattern.program && !pattern.follow.on() && pattern.free && pattern.tempos.empty(); // not written: an empty Free pattern of a bar
+                         pattern.punches.empty() && !pattern.program && !pattern.follow.on() && pattern.free && !pattern.free_alone && pattern.tempos.empty(); // not written: an empty Free pattern of a bar
             if (plain) continue;
             at = w.begin("EVNT");
             w.u8(t); w.u8(p); w.u32(pattern.length); w.u8(unsigned(pattern.division));
@@ -381,6 +381,11 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
                 at = w.begin("FREE");
                 w.u8(t); w.u8(p);
                 w.end(at);
+                if (pattern.free_alone) { // picked by hand (issue 204), after its FREE: older builds read it as any Free one
+                    at = w.begin("FALN");
+                    w.u8(t); w.u8(p);
+                    w.end(at);
+                }
             }
             uint32_t pitched = 0;
             for (const auto& e : pattern.events) pitched += e.pitch != 0;
@@ -1882,6 +1887,9 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         } else if (name == "FREE") { // Free length: an empty pattern whose first take sets its length (after its EVNT)
             unsigned t = r.u8(), p = r.u8();
             if (r.ok && t < track_count && p < pattern_count) patterns->at[t][p].free = true;
+        } else if (name == "FALN") { // Free picked by hand: its take grows beside other tracks' notes
+            unsigned t = r.u8(), p = r.u8();
+            if (r.ok && t < track_count && p < pattern_count) patterns->at[t][p].free_alone = true;
         } else if (name == "PPRG") { // a MIDI track's own program for a pattern
             unsigned t = r.u8(), p = r.u8(), program = r.u8();
             if (r.ok && t < track_count && p < pattern_count) { patterns->at[t][p].program = uint8_t(std::min(program, 128u)); programs[t] = true; }

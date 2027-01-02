@@ -92,7 +92,24 @@ one owner per piece of state.
   is not run once its output has stayed under -100 dB for half a second;
   an effect sleeps once its input and output have, whether the song plays
   or not. Any MIDI for it, or sound into an effect, runs it again from that
-  block. A sleeping plug-in's load shows 0.
+  block. A Schwung module that plays a stream of its own (a source: Radio
+  Garden) never sleeps while it is open. An effect stays awake after its last
+  sound for the tail it reports, however long. One that cannot say its tail
+  gets 2 minutes, so a loop or a delay feeding itself goes on with nothing
+  played in, as long as it sounds at least that often: a VST2 that answers 0 (1 is no tail), a CLAP
+  without the tail extension, every LV2 and every Schwung audio effect. One
+  whose tail has no end (CLAP, VST3, or a VST2 that says 2147483647) never
+  sleeps once it has had sound. A VST3's 0 is no tail. A sleeping plug-in's
+  load shows 0.
+- **Stop ends every plug-in tail**: Stop with the transport stopped, NOTES
+  OFF there and MIDI Panic (also while the song plays) call
+  `PluginRack::stop_tails()`. Whatever tail it reports, endless too, each
+  plug-in effect fades out in its next block, is cleared of its loop, echoes
+  or reverb, and sleeps until something comes in. The rack's thread does the
+  clearing (a CLAP's own `reset()` runs on the audio thread, as CLAP has it),
+  and what comes in meanwhile goes past the effect. A Schwung audio effect
+  has no call to clear it: it falls silent and sleeps, and what it held goes
+  on when sound next wakes it.
 - **Screen thread** copies a `Snapshot` under a short lock shared with the
   MIDI thread, then draws without it.
 - **Rack thread** (`plugin/plugin_rack.*`) opens and frees plug-ins: it
@@ -250,7 +267,7 @@ grammar (`shell/pad_light.h`):
 | Patterns | As the Seq held pads: the selected track's patterns of the bank in view as the cells show them |
 | Step Edit, STEPS mode | The bar's steps by velocity (accent Full, 90 and up Mid, softer Dim, empty Faint), past the pattern's end Faint while a step there would make it longer (else dark), the playhead white (red while recording); on a kit the last pad's lane |
 | Step Edit, PLAY mode | The step's events by velocity, the chosen one white |
-| Roll | The note in focus white, the cursor's step Full, notes elsewhere Dim, none Faint |
+| Roll | The note in focus white, the cursor's step Full. A kit: its pads Dim in their own colours, an empty pad dark, a muted one red (issue 215). Else notes elsewhere Dim, none Faint |
 | Motion on a kit | Pads with recorded motion Full, other pads Dim, the lane in hand's pad white |
 | Chop | The slices, the one in hand Full, flaring as they play; Manual armed: pad 1 flashing red; cutting: the slices so far (the newest Full) and the next slice's pad flashing red, in its bank; + Erase the slices that would go Faint red |
 | Record, Resample | The take's pad red (flashing while it waits), cuts white; Resample's empty pads pulse |
@@ -523,7 +540,8 @@ beat; the meters show the mix.
   B3 doubles, B2 CLICK the metronome Off / On / Rec (its LED green on,
   amber on Rec); the wheel by 0.1, −/+ by 1. A tempo change is one undo
   step: K1's or the wheel's turns until a press or two seconds still, each
-  press of B1, B3, −/+ or Tap Tempo, Push's BPM per pattern. The picture is a ring that
+  press of B1, B3, −/+ or Tap Tempo, Push's BPM per clip. With BPM per clip a
+  tap says the clip and its BPM (issue 214). The picture is a ring that
   beats: sixteen marks for the sixteenths, the swung ones off their places,
   an arc sweeping the bar as it plays, the tempo in the middle.
 
@@ -605,10 +623,17 @@ playing and the next are always in it, and the audio thread counts it from
 the bar the take began in (Rebase). The take ends at the end of the bar
 playing; in the first eighth of a bar after the first, at that bar line,
 with what was played since moved to the top. With notes on another track in
-its sequence, the take gets the longest of those lengths and counts with
-that track. Nothing taken: Free again. Not while the song plays; 128 bars
-at most. Files leave out an empty Free pattern of a 4/4 bar, as before, and
-mark any other with FREE after its EVNT; an EVNT without FREE loads fixed.
+its scene, the take gets the longest of those lengths and counts with
+that track; with Free picked by hand on it (K1 below 1 bar,
+`Pattern::free_alone`, issue 204) it grows as on its own, and a launch
+leaves it Free. Nothing taken: Free again. Not while the song plays; 128 bars
+at most. An audio track's take on an empty Free clip (D13-B) grows it the
+same way, counted from the clip's top where the take begins; Seq Record
+off or Stop closes it by the same rule, and the engine ends the take where
+the clip goes back to its top (a take closed in a bar's first eighth
+plays to that bar line; the rest stays in its file). A clip with a
+length set or a take records one pass. Files leave out an empty Free clip of a 4/4 bar, as before, and
+mark any other with FREE after its EVNT (and FALN, picked by hand); an EVNT without FREE loads fixed.
 
 A **ratchet** plays a note as 1–8 hits spread evenly over its length, each
 on its own frame and held as a note of that length would be; the chance is
@@ -2193,6 +2218,14 @@ loud in what is heard. At 44.1 kHz they play to the bit as before.
   any key of a loop track's chain are heard a block (128 frames) late. The
   file keeps keys in FXKY; the master compressor's Sidechain (one track or
   one of its kit pads) is as it was.
+- **Plug-in sidechain.** A plug-in effect with a sidechain input (a CLAP
+  plug-in's second audio input, a VST2 effect with four inputs: 3 and 4;
+  not a VST3 or LV2 yet)
+  has one more row after its own, the page SIDECHAIN, with KEY on K1, the
+  same keys and timing as a keyed Compressor. What keys it plays into that
+  input (silence while KEY is Off); its main input is the chain as ever. A
+  plug-in that runs at a rate of its own (an Open MPC plug-in at 44.1 kHz)
+  hears the key converted beside its input. The file keeps it in FXKY.
 - **SYNC on the delays (roadmap P4).** Echo (Knob FX's Delay), Ping pong
   (their K2 on the second row), Tape echo and Diff delay (K3 there) take a
   SYNC: Off (TIME in ms, as before) or a note value, 1/32 to 1/1 with

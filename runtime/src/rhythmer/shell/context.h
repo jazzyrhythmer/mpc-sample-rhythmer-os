@@ -538,6 +538,7 @@ public:
     void follow_tick();                               // MIDI thread, often: chains told, what came followed
     std::array<uint32_t, track_count> follows_seen {};
     std::array<bool, track_count> chained_sent {};
+    uint32_t scene_clips_at = 0; // ms: the engine's scene clips last told (follow_tick())
     uint8_t name_scene_at = 0;
     uint8_t name_track_at = 0;
     // Roadmap P5 (shell/scene_jobs.cpp): the song's tempo lane, a point at `bar` (0 tenths: none there), its shape.
@@ -586,6 +587,9 @@ public:
     void midi_learn(unsigned row);
     bool midi_learning() const;
     void learned_midi(unsigned row);
+    FixedCcTarget last_parameter_cc_target {}; // captured by a physical knob gesture, never by incoming MIDI
+    void remember_parameter_cc_target(const Binding& b);
+    Binding fixed_parameter_cc(const FixedCcTarget& target);
     void companion_requests(); // what companion screens asked for, made here (plugin/companion_screen.h)
     void push_plugin_preset();                // PRESETS' Push: into the folder under the cursor, or load the preset
     void back_plugin_presets();               // PRESETS' B1: out of the folder in view, else back where it came from
@@ -1359,6 +1363,7 @@ public:
     void play_continue(bool external = false); // Shift + Play: on from where it stopped; external: MIDI Continue, from Song Position
     void fill(bool on);                        // Play held while playing (roadmap P1): FILL trig conditions play while it is down
     void stop();
+    void all_off();
     void tap_tempo();
     void set_tempo(int tenths);
 

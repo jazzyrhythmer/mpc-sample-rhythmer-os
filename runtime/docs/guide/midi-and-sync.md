@@ -36,6 +36,13 @@ as MIDI passes.
 | Remote next loop CC | Off or a CC: a press takes the next loop in hand, L1 to L4 and round again |
 | Remote preset CC | Off or a CC: a knob that steps the selected track's presets. See [Example 6](#example-6-step-presets-with-a-knob). |
 | Remote preset knob | How that knob sends: Absolute, Binary offset, 2's complement, Signed bit or Signed bit 2 |
+| Learn K1 / K2 / K3 CC | Learns absolute controller knobs that follow the current sound/effect's on-page K1–K3 |
+| Learn Shift+K1 / K2 / K3 CC | The same for the shifted row (a page without a separate shifted control may use the ordinary card) |
+| Learn track level / pan CC | Two independent knobs for the selected track's level and pan on sound and mixer pages |
+| Learn parameter CC | Named parameters that follow a selected track with the matching engine/effect/plugin |
+| Learn global CC | Lock a named parameter to a particular track, track FX slot, master or bus FX slot, or supported mixer/compressor control, independently of the visible track |
+| Learn FX bypass CC | Lock a momentary CC pad to the on/off state of a particular track, bus or master effect slot |
+| Forget parameter CC | Remove the fixed or global mapping from the controller CC you move (16 shared named mappings) |
 | CV/sync out | On or off: clock pulses on the sync output. **CV/sync base** (1–8) and **CV/sync division** (1–24) set how many a quarter note. |
 | MIDI panic | Push: ends every note on every channel and port |
 
@@ -80,6 +87,22 @@ settings** in Settings, **SYSTEM**.
   gear plays in time with Rhythmer's own tracks.
   - A track with [MIDI FX](instrument-and-midi-tracks.md#midi-fx) sends the
     result of its chain. Notes you play on it go out up to 3 ms later.
+
+## Learning external knobs (absolute CC)
+
+1. Set the controller knobs to **Absolute** mode (0–127), each with a distinct CC. Connect MIDI DIN, an active USB host controller or route MIDI through a computer normally.
+2. Open **SHIFT + Pad 8 → MIDI**. Highlight a **Learn K1 CC**, **Learn K2 CC**, **Learn K3 CC**, shifted K row, or track level/pan row.
+3. Push the encoder, turn the matching controller knob and wait for its channel and CC to appear. Repeat for the other knobs. **Minus** on the row forgets that mapping.
+4. Return to a sound edit or mixer/effect page. Three CCs mirror the current K1–K3, three mirror their shifted cards, and two change selected track level/pan. They follow the current page and track, **not fixed named parameters**. Other pages and modal dialogs do not take these CCs.
+5. The assigned CCs are reserved and consumed (even on pages where they have no sound job); notes, sync, sustain and mod wheel keep their usual jobs. Do not assign the same CC/channel to existing Remote transport or preset jobs. Mappings survive reboot in Rhythmer settings. Relearning the same CC/channel on another row moves the assignment.
+
+To assign a **fixed parameter** instead, turn the physical MPC knob for that sound or track effect parameter first, then open MIDI Config, select **Learn parameter CC**, Push and turn the desired external controller knob. Repeat up to 16 times. This takes the actual parameter on the selected track and keeps the assignment after changing pages; when you select another track, it only acts if the engine / effect slot / plug-in matches the learned target. For a plug-in, it checks the module's path and ID plus the native parameter name and index. Sound Rack's dynamically changing controls use contextual K1–K3 instead. Named targets work on sound, mixer, Patterns, Song and Roll pages, not system or browser pages or open modal dialogs. To remove an assignment select **Forget parameter CC**, Push and move that controller knob. A CC/channel cannot be both contextual and fixed; the most recent mapping wins.
+
+To make a knob **global (locked)**, first select the exact track, bus or master effect and turn the MPC's own knob for the parameter. Open **SHIFT + Pad 8 → MIDI**, highlight **Learn global CC**, push the encoder and turn the desired external controller knob. It now controls that particular track number and parameter, or exact master/bus effect slot, even while you select a different track or change ordinary performance pages (including Motion, Steps, Patterns, Song, Looper and the mixer). The global mapping does not move your selected track or page. A changed engine/effect kind or plug-in identity cannot accidentally receive that mapping, and frozen prints, modal sheets, card access and system/file screens are protected. Global targets include track sound parameters and track/bus/master FX (compatible static plug-ins and built-ins), track level/pan/sends, bus return and master compressor. They do not address dynamic Sound Rack layouts, pad/loop/input/submix FX or Knob FX A/B performance controls. Track parameter changes use the track's ordinary automation behavior if recording; master/bus global changes do not write into an arbitrary selected track's Motion lane. To remove a global map use **Forget parameter CC** and move that controller. Existing contextual and selected-track named mappings remain the same; explicit global reassignment of a CC replaces that CC's old mapping. All named relative and global mappings share the 16 slots and are stored in settings.
+
+For a **global FX on/off pad**, first turn a physical MPC knob for the desired effect or tap its physical effect Mute control. On MIDI Config select **Learn FX bypass CC**, push the encoder and then press the desired external pad. On the MPK Mini Plus set the pad to send a CC in **Momentary** mode (not Note, Program Change or Toggle), using a distinct CC number. Each press toggles the chosen FX bypass; release (value 0) is ignored, including during learning. This works on a fixed track, bus or master FX slot without changing the displayed track; identity, frozen-track and modal guards apply. These mappings share the 16 named slots and persist with the others. Use **Forget parameter CC** and press the pad to remove its assignment. Normal note pads are unchanged.
+
+Absolute knobs can jump a parameter to the controller's position when you first move them; save the project before experimenting. The mapping itself does not move a parameter. Use ordinary physical controls if relative controller messages are needed.
 
 ## Using a MIDI controller
 

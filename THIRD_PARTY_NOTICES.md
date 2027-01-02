@@ -1,9 +1,10 @@
 # Rhythmer OS development build: sources and attribution
 
-Rhythmer OS is based on **Melodee 0.3.0 by Kerem Kiliç (Ellic Studio)** and sample-base, AGPL-3.0-only. Copyright and SPDX headers remain intact. The two reserved upstream boot images are replaced with original geometric CC0 artwork. The product code is mechanically renamed to Rhythmer while serialized identity and original instrument IDs remain. The upstream sequencer, sampler voice policy, mixer, effects, drivers, recovery and project format are retained.
+Rhythmer OS is based on **Melodee 1.1.0 by Kerem Kiliç (Ellic Studio)** and sample-base, AGPL-3.0-only. Copyright and SPDX headers remain intact. The two reserved upstream boot images are replaced with original geometric CC0 artwork. The product code is mechanically renamed to Rhythmer while serialized identity and original instrument IDs remain. The upstream sequencer, sampler voice policy, mixer, effects, drivers, recovery and project format are retained.
 
 | Component | Origin / licence | Local treatment |
 |---|---|---|
+| MIDI Learn, global controls and FX bypass | [righteousbanana](https://github.com/righteousbanana94), AGPL-3.0-only | MIDI mappings, MIDI config rows and regression tests |
 | Melodee / sample-base | Kerem Kilic (Ellic Studio), AGPL-3.0-only | Pinned submodules; own boot/About, monochrome pixel skin, drum-map fallback and native GEN/Break UI extensions; mechanical product naming |
 | JUCE and bundled dependencies | JUCE 9.0.5, AGPL route; see bundled JUCE-LICENSE.md and SPDX inventory | Upstream pinned build; no framework rewrite |
 | Rubik | Rubik Project Authors, OFL-1.1 | Upstream fetched font/notice |

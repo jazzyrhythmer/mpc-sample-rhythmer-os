@@ -17,7 +17,8 @@ namespace rhythmer {
 
 enum MidiRow : uint8_t {
     MidiPortRow, InChannelRow, OutChannelRow, TrackChannelRow, TrackInRow, PadInRow, ScaleKeysRow, PadOutRow, SyncInRow, SyncOutRow, ThruRow,
-    ProgramChangeRow, SendProgramRow, RemoteChannelRow, TrackCcRow, PatternCcRow, SceneCcRow, PlayCcRow, RecordCcRow, LoopRecordCcRow, LoopPlayCcRow, LoopUndoCcRow, LoopNextCcRow, PresetCcRow, PresetKnobRow, CvOutRow, CvBaseRow, CvDivisionRow, KnobTakeoverRow, KnobFxTakeoverRow, FaderTakeoverRow, PanicRow, ResetRow,
+    ProgramChangeRow, SendProgramRow, RemoteChannelRow, TrackCcRow, PatternCcRow, SceneCcRow, PlayCcRow, RecordCcRow, LoopRecordCcRow, LoopPlayCcRow, LoopUndoCcRow, LoopNextCcRow, PresetCcRow, PresetKnobRow, CvOutRow, CvBaseRow, CvDivisionRow, KnobTakeoverRow, KnobFxTakeoverRow, FaderTakeoverRow, ParameterK1Row, ParameterK2Row, ParameterK3Row,
+    ParameterShiftK1Row, ParameterShiftK2Row, ParameterShiftK3Row, ParameterLevelRow, ParameterPanRow, FixedParameterLearnRow, GlobalParameterLearnRow, FxBypassLearnRow, FixedParameterForgetRow, PanicRow, ResetRow,
     MidiRows
 };
 
@@ -25,6 +26,8 @@ enum MidiRow : uint8_t {
 // Settings > SYSTEM. The enum keeps them, for the settings they set and the stock profile's own MIDI Config.
 inline bool midi_row_shown(unsigned row) { return row < MidiRows && !(row >= KnobTakeoverRow && row <= FaderTakeoverRow) && row != ResetRow; }
 constexpr unsigned midi_rows_shown = MidiRows - 4;
+inline bool midi_row_contextual_cc(unsigned row) { return row >= ParameterK1Row && row <= ParameterPanRow; }
+inline bool midi_row_parameter_learns(unsigned row) { return row >= ParameterK1Row && row <= FixedParameterForgetRow; }
 // The listed row `n` places down, and a row's place in the list (a row not listed: the one listed before it).
 inline unsigned midi_shown_row(unsigned n) {
     for (unsigned row = 0, k = 0; row < MidiRows; ++row)
@@ -43,12 +46,16 @@ inline const char* midi_row_name(unsigned row) {
                                       "Receive program change", "Send program change", "Remote channel", "Remote track CC", "Remote clip CC",
                                       "Remote scene CC", "Remote play CC", "Remote record CC", "Remote loop record CC", "Remote loop play CC",
                                       "Remote loop undo CC", "Remote next loop CC", "Remote preset CC", "Remote preset knob", "CV/sync out", "CV/sync base", "CV/sync division", "Parameter takeover",
-                                      "Knob FX takeover", "Fader takeover", "MIDI panic", "Reset factory settings"};
+                                      "Knob FX takeover", "Fader takeover", "Learn K1 CC", "Learn K2 CC", "Learn K3 CC",
+                                      "Learn Shift+K1 CC", "Learn Shift+K2 CC", "Learn Shift+K3 CC",
+                                      "Learn track level CC", "Learn track pan CC", "Learn parameter CC", "Learn global CC", "Learn FX bypass CC", "Forget parameter CC", "MIDI panic", "Reset factory settings"};
     return names[row % MidiRows];
 }
 
 inline std::string midi_row_value(const Settings& s, const Track& track, unsigned row) {
     const auto& m = s.midi;
+    if (midi_row_contextual_cc(row)) return s.parameter_cc.text(row - ParameterK1Row);
+    if (row == FixedParameterLearnRow || row == GlobalParameterLearnRow || row == FxBypassLearnRow || row == FixedParameterForgetRow) return std::to_string(s.parameter_cc.fixed_count()) + " / PUSH";
     switch (row) {
     case MidiPortRow: return midi_port_name(m.port);
     case InChannelRow: return midi_channel_text(m.in_channel, "All");
@@ -89,6 +96,7 @@ inline std::string midi_row_value(const Settings& s, const Track& track, unsigne
 // takeover rows go through Settings::step, so both pages agree.
 inline void midi_row_step(Settings& s, Track& track, unsigned row, int way) {
     auto& m = s.midi;
+    if (midi_row_parameter_learns(row)) { if (way < 0 && midi_row_contextual_cc(row)) s.parameter_cc.set(row - ParameterK1Row, 0); return; }
     int w = way < 0 ? -1 : 1;
     auto round = [w](int value, int count) { return (value + count + w) % count; };
     auto stop = [w](int value, int lo, int hi) { return std::clamp(value + w, lo, hi); };
@@ -138,6 +146,7 @@ inline bool midi_row_learns(unsigned row) {
 }
 
 inline unsigned midi_row_choices(unsigned row) {
+    if (midi_row_parameter_learns(row)) return 0; // Push learns; Minus forgets
     switch (row) {
     case MidiPortRow: return unsigned(MidiPort::Count);
     case InChannelRow: case TrackChannelRow: case RemoteChannelRow: return 17; // Off (or All), 1..16

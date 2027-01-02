@@ -7,8 +7,11 @@
 #include "rhythmer/model/print.h"
 #include "rhythmer/model/sampler.h"
 #include "rhythmer/shell/context.h"
+#include "rhythmer/plugin/plugin_rack.h"
 #include "rhythmer/shell/input_route.h"
 #include "rhythmer/shell/midi_config_rows.h"
+#include "rhythmer/shell/parameter_cc_binding.h"
+#include "rhythmer/plugin/plugin_rack.h"
 #include "rhythmer/shell/project_store.h"
 #include "rhythmer/shell/scale_keys.h"
 #include "rhythmer/shell/step_edit.h"
@@ -99,6 +102,10 @@ void Context::midi_release_all() {
 
 void Context::change_midi(unsigned row, int way) {
     if (row >= PanicRow) return;
+    if (midi_row_parameter_learns(row)) {
+        if (way < 0 && midi_row_contextual_cc(row)) { ui.midi_learn_until = 0; ui.settings.parameter_cc.set(row - ParameterK1Row, 0); notice(ui::Icon::Din, "CC cleared"); if (store) store->save_settings(ui.settings.text()); }
+        return;
+    }
     midi_row_step(ui.settings, track(), row, way);
     if (row == TrackChannelRow || row == TrackInRow) dirty = true; // the project keeps them
     if (store) store->save_settings(ui.settings.text());
@@ -112,24 +119,147 @@ void Context::set_midi(unsigned row, unsigned value) {
 }
 
 void Context::midi_learn(unsigned row) {
-    if (!midi_row_learns(row)) return;
+    if (!midi_row_learns(row) && !midi_row_parameter_learns(row)) return;
     if (midi_learning() && ui.midi_learn_row == row) { ui.midi_learn_until = 0; notice(ui::Icon::Din, "Learn off"); return; }
+    if (row == FixedParameterLearnRow && !relative_cc_target(last_parameter_cc_target).valid()) {
+        notice(ui::Icon::Din, locked_cc_is_bypass(last_parameter_cc_target) ? "Use FX bypass learn" : last_parameter_cc_target.valid() ? "Use global learn" : "Turn sound knob first");
+        return;
+    }
+    if (row == GlobalParameterLearnRow && (!last_parameter_cc_target.valid() || !last_parameter_cc_target.locked() || locked_cc_is_bypass(last_parameter_cc_target))) {
+        notice(ui::Icon::Din, locked_cc_is_bypass(last_parameter_cc_target) ? "Use FX bypass learn" : "Turn sound knob first");
+        return;
+    }
+    if (row == FxBypassLearnRow && !locked_cc_bypass_from(project, last_parameter_cc_target).valid()) {
+        notice(ui::Icon::Din, "Touch FX knob or Mute");
+        return;
+    }
     ui.midi_learn_row = uint8_t(row);
     ui.midi_learn_until = std::max<uint32_t>(now + learn_ms, 1);
-    notice(ui::Icon::Din, row == PresetCcRow ? "Turn knob right" : row == PlayCcRow || row == RecordCcRow || midi_row_loops(row) ? "Press button" : "Move control");
+    notice(ui::Icon::Din, row == FxBypassLearnRow ? "Press CC pad" : midi_row_parameter_learns(row) ? "Turn CC knob" : row == PresetCcRow ? "Turn knob right" : row == PlayCcRow || row == RecordCcRow || midi_row_loops(row) ? "Press button" : "Move control");
 }
 
 bool Context::midi_learning() const { return ui.midi_learn_until && now < ui.midi_learn_until && ui.page == PageId::MidiConfig; }
 
 void Context::learned_midi(unsigned row) {
+    if (midi_row_parameter_learns(row)) {
+        if (midi_row_contextual_cc(row)) notice(ui::Icon::Din, ui.settings.parameter_cc.text(row - ParameterK1Row) + " learned");
+        if (store) store->save_settings(ui.settings.text());
+        return;
+    }
     const unsigned cc = midi_row_choice(ui.settings, track(), row);
     notice(ui::Icon::Din, "CC " + std::to_string(cc) + " learned"); // the row, its channel and the knob's mode: on the page
     if (store) store->save_settings(ui.settings.text());
 }
 
+void Context::remember_parameter_cc_target(const Binding& b) {
+    if (!parameter_cc_page(ui)) return;
+    last_parameter_cc_target = locked_cc_builtin_target(project, ui.track, b);
+    if (last_parameter_cc_target.valid() || b.kind != Binding::Kind::PluginParam || !plugins) return;
+    const unsigned entry = plugin_binding_entry(b.id);
+    int index, value; uint64_t name;
+    if (plugins->midi_parameter_descriptor(entry, plugin_binding_shown(b.id), index, name, value))
+        last_parameter_cc_target = locked_cc_plugin_target(project, ui, entry, unsigned(index), name);
+}
+
+Binding Context::fixed_parameter_cc(const FixedCcTarget& target) {
+    if (target.locked() ? !locked_parameter_cc_page(ui) : !fixed_parameter_cc_page(ui)) return {};
+    if (locked_cc_is_bypass(target)) return {}; // a button job never acts as a continuous parameter
+    Binding b = target.locked() ? locked_cc_builtin_binding(project, target) : fixed_cc_builtin_binding(project, ui.track, target);
+    if (b.bound() || !plugins) return b;
+    const int entry = target.locked() ? locked_cc_plugin_entry(project, target) : fixed_cc_plugin_entry(project, ui.track, target);
+    if (entry < 0) return {};
+    int index, value; uint64_t name;
+    const unsigned shown = plugin_index_slot + target.parameter;
+    if (!plugins->midi_parameter_descriptor(unsigned(entry), shown, index, name, value) ||
+        unsigned(index) != target.parameter || name != target.name) return {};
+    return {Binding::Kind::PluginParam, plugin_binding(unsigned(entry), shown), 0, plugin_param_max, value};
+}
+
+namespace {
+// A plug-in can be shared by more than one project track. Protect every frozen print that uses it,
+// without bringing up an Unfreeze dialog merely because an external performance knob moved.
+bool locked_cc_plugin_frozen(const Context& c, unsigned entry) {
+    auto uses = [entry](const Chain& chain) {
+        for (unsigned k = 0; k < chain.count(); ++k) {
+            const auto& slot = chain.slots[k];
+            if (slot.kind == plugin_effect_kind && unsigned(slot.params[0]) == entry) return true;
+        }
+        return false;
+    };
+    for (unsigned t = 0; t < track_count; ++t) {
+        if (!c.frozen(t)) continue;
+        const auto& tr = c.project.tracks[t];
+        if (tr.engine == EngineKind::Plugin && tr.plugin == entry) return true;
+        if (c.prints.freeze[t].tap == PrintTap::PostFx && uses(tr.fx)) return true;
+        if (tr.engine == EngineKind::Sampler)
+            for (unsigned pad = 0; pad < sampler_pads; ++pad)
+                if (uses(c.project.chain(pad_chain_base + t * sampler_pads + pad))) return true;
+    }
+    return false;
+}
+
+// All of this runs inside the existing Shell::midi lock. This scopes the edit to the intended
+// track without calling select_track(), open(), or changing the user's view/physical MOD target.
+// Stage's ordinary parameter semantics avoid an open Motion/Step Edit page interpreting the knob
+// as an edit to its current cursor. Global master/bus FX have no unique pattern's Motion lane:
+// do not silently record them to whichever track happens to be selected.
+struct LockedCcScope {
+    UiState& ui;
+    uint8_t track, learned_track;
+    int16_t learned_lane;
+    PageId page;
+    bool recording;
+    LockedCcScope(UiState& state, int target)
+        : ui(state), track(ui.track), learned_track(ui.learn_track), learned_lane(ui.learn_lane),
+          page(ui.page), recording(ui.recording) {
+        if (target >= 0) ui.track = uint8_t(target);
+        else ui.recording = false;
+        ui.page = PageId::Stage;
+    }
+    ~LockedCcScope() {
+        ui.track = track;
+        ui.page = page;
+        ui.recording = recording;
+        ui.learn_track = learned_track;
+        ui.learn_lane = learned_lane;
+    }
+};
+
+void apply_locked_cc(Context& c, const FixedCcTarget& target, const Binding& b, int value) {
+    if (!target.locked() || !target.valid() || !b.bound() || !locked_parameter_cc_page(c.ui)) return;
+    // Plugin parameters are indexed, and the same descriptor/name was checked before getting this binding.
+    // Avoid freeze_scope's selected-track assumption for master/bus plugins.
+    if (b.kind == Binding::Kind::PluginParam) {
+        const unsigned entry = plugin_binding_entry(b.id);
+        if (!locked_cc_plugin_frozen(c, entry)) c.set_plugin_param(b.id, value);
+        return;
+    }
+    LockedCcScope scoped(c.ui, locked_cc_track(target));
+    if (!c.print_covers(freeze_scope(c.project, c.ui, b))) c.apply(b, value);
+}
+// MPK Mini Plus pads in CC Momentary mode send a nonzero press and zero release.
+// Each press toggles exactly one global effect slot, release does nothing. This is a button mapping,
+// not a continuous CC or a controller-side toggle-mode mapping.
+void apply_locked_bypass(Context& c, const FixedCcTarget& target, unsigned value) {
+    if (!value || !locked_cc_is_bypass(target) || !locked_parameter_cc_page(c.ui) ||
+        !locked_cc_bypass_from(c.project, target).valid()) return;
+    const unsigned chain = locked_cc_chain(target.slot), slot = locked_cc_effect_slot(target.slot);
+    LockedCcScope scoped(c.ui, chain < track_count ? int(chain) : -1);
+    const UndoScope edit_scope {UndoScope::Kind::Chain, c.ui.track, uint16_t(chain)};
+    if (c.print_covers(edit_scope)) return;
+    c.close_gesture();
+    auto edit = c.take_keeps(edit_scope) || c.held(edit_scope) ? nullptr :
+        c.scope_edit(edit_scope, scope_name(c.project, c.ui, edit_scope));
+    c.toggle_bypass(chain, slot);
+    if (edit && c.finish_scope(*edit)) c.edits.push(std::move(*edit));
+    c.dirty = true;
+}
+} // namespace
+
 void Context::midi_panic() {
     midi_release_all();
     send({Type::AllNotesOff, 255}); // the engines, and the notes the engine host still owes an off
+    if (plugins) plugins->stop_tails();
     ++midi_panics;
     notice(ui::Icon::Din, "MIDI panic");
 }
@@ -161,13 +291,18 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
     }
     juce::MidiMessage m(packet.bytes.data(), int(packet.size));
     // The preset knob and Learn (shell/program_in.h): heard from any port, as Remote is, and not passed on.
-    const bool knob = channel_message && m.isController() &&
-        (c.midi_learning() ? learnable_cc(unsigned(m.getControllerNumber()))
-                           : config.remote_channel && config.preset_cc && unsigned(m.getChannel()) == config.remote_channel &&
-                                 unsigned(m.getControllerNumber()) == config.preset_cc);
+    const bool cc_message = channel_message && m.isController();
+    const unsigned cc = cc_message ? unsigned(m.getControllerNumber()) : 0;
+    const unsigned cc_channel = cc_message ? unsigned(m.getChannel()) : 0;
+    const bool parameter_learning = c.midi_learning() && midi_row_parameter_learns(c.ui.midi_learn_row);
+    const bool knob = cc_message &&
+        (c.midi_learning() ? (parameter_learning ? parameter_cc_allowed(cc) : learnable_cc(cc))
+                           : config.remote_channel && config.preset_cc && cc_channel == config.remote_channel && cc == config.preset_cc);
+    const int parameter_slot = cc_message && !stock_controls() ? c.ui.settings.parameter_cc.find(cc_channel, cc) : -1;
+    const int fixed_slot = cc_message && !stock_controls() ? c.ui.settings.parameter_cc.find_fixed(cc_channel, cc) : -1;
     const RemoteJob remote = channel_message && m.isController()
         ? remote_cc(config, unsigned(m.getChannel()), unsigned(m.getControllerNumber()), unsigned(m.getControllerValue())) : RemoteJob {};
-    if (!config_port && remote.kind == RemoteJob::Kind::None && !knob &&
+    if (!config_port && remote.kind == RemoteJob::Kind::None && !knob && parameter_slot < 0 && fixed_slot < 0 &&
         !(channel_message && note_tracks(config, own, heard, c.ui.track, unsigned(m.getChannel()), false)))
         return; // not for anything here
     ins.fetch_add(1, std::memory_order_relaxed);
@@ -176,6 +311,32 @@ void MidiIo::receive(Context& c, const MidiPortInfo& port, const MidiPacket& pac
         return; // the control just learned, still moving: nothing until it rests
     if (knob) { remote_knob(c, unsigned(m.getChannel()), unsigned(m.getControllerNumber()), unsigned(m.getControllerValue())); return; }
     if (remote.kind != RemoteJob::Kind::None) { do_remote(c, remote); return; }
+    if (fixed_slot >= 0) {
+        const auto& target = c.ui.settings.parameter_cc.fixed[unsigned(fixed_slot)].target;
+        if (locked_cc_is_bypass(target)) {
+            apply_locked_bypass(c, target, unsigned(m.getControllerValue()));
+            return;
+        }
+        const Binding b = c.fixed_parameter_cc(target);
+        if (b.bound()) {
+            const int v = b.at(m.getControllerValue());
+            if (v != b.value) {
+                if (target.locked()) apply_locked_cc(c, target, b, v);
+                else c.apply(b, v);
+            }
+        }
+        return;
+    }
+    if (parameter_slot >= 0) {
+        // Mapped CCs are consumed, even when the displayed page has no safe sound job for them.
+        // Unmapped CC, note, clock, MTC and transport handling below is unchanged.
+        const Binding b = parameter_cc_binding(c.project, c.ui, c.pattern(), unsigned(parameter_slot));
+        if (b.bound()) {
+            const int v = b.at(m.getControllerValue());
+            if (v != b.value) c.apply(b, v); // same range, audio command and undo as the physical pot
+        }
+        return;
+    }
     // Roadmap P4 (docs/MIDI_TRACKS.md M3): a channel message for a MIDI track goes out again on its own port and channel
     // (notes, pressure, bend; CCs and program changes as they came), unless it would come straight back in (the input
     // is one of its outputs and the channel is its own: the instrument wants Local Off); Thru then skips it, so nothing
@@ -352,7 +513,39 @@ void MidiIo::remote_knob(Context& c, unsigned channel, unsigned cc, unsigned val
     auto& m = c.ui.settings.midi;
     if (c.midi_learning()) {
         const unsigned row = c.ui.midi_learn_row;
+        if (row == FxBypassLearnRow && !value) return; // learn the pad press, not another pad's release
         if (!learn.take(c.ui.midi_learn_until, channel, cc, value, row == PresetCcRow ? learn_values : 1, c.now)) return;
+        if (midi_row_parameter_learns(row)) {
+            if (row == FixedParameterForgetRow) {
+                // Forget only the named mapping; never alter a separate Remote transport mapping.
+                const int old = c.ui.settings.parameter_cc.find_fixed(channel, cc);
+                if (old >= 0) c.ui.settings.parameter_cc.fixed[unsigned(old)] = {};
+                c.ui.midi_learn_until = 0;
+                c.notice(ui::Icon::Din, old >= 0 ? "Parameter unlearned" : "No parameter mapped");
+                c.learned_midi(row);
+                return;
+            }
+            // Existing Remote transport/preset mappings take precedence; never silently replace them.
+            const bool preset = m.remote_channel && channel == m.remote_channel && cc == m.preset_cc;
+            if (preset || remote_cc(m, channel, cc, value).kind != RemoteJob::Kind::None) {
+                c.ui.midi_learn_until = 0;
+                c.notice(ui::Icon::Din, "CC used by Remote");
+                return;
+            }
+            if (row == FixedParameterLearnRow || row == GlobalParameterLearnRow || row == FxBypassLearnRow) {
+                const auto target = row == FxBypassLearnRow ? locked_cc_bypass_from(c.project, c.last_parameter_cc_target) :
+                    row == GlobalParameterLearnRow ? c.last_parameter_cc_target : relative_cc_target(c.last_parameter_cc_target);
+                if (!c.ui.settings.parameter_cc.learn_fixed(channel, cc, target)) {
+                    c.ui.midi_learn_until = 0;
+                    c.notice(ui::Icon::Din, "No target / maps full");
+                    return;
+                }
+                c.notice(ui::Icon::Din, row == FxBypassLearnRow ? "FX pad learned" : row == GlobalParameterLearnRow ? "Global CC learned" : "Parameter learned");
+            } else if (!c.ui.settings.parameter_cc.learn(row - ParameterK1Row, channel, cc)) return;
+            c.ui.midi_learn_until = 0;
+            c.learned_midi(row);
+            return;
+        }
         midi_row_learned(c.ui.settings, c.track(), row, cc);
         if (row == PresetCcRow) {
             m.preset_knob = guess_knob(learn.values);

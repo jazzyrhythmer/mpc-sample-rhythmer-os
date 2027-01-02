@@ -360,6 +360,9 @@ void Context::switch_to(const Project& next, const PatternBank& bank, const std:
     for (auto& serial : audio_serial) ++serial;
     if (plugins) plugins->set_states(plugin_states ? *plugin_states : PluginStates {});
     for(unsigned t=0;t<track_count;++t)invalidate_track_jobs(*this,t);
+    // Keep learned settings, never a half-finished assignment from another project.
+    last_parameter_cc_target = {};
+    ui.midi_learn_until = 0;
     project = next;
     patterns = bank;
     ++heavy_serial;
@@ -611,6 +614,7 @@ void Context::open(PageId page) {
     if (ui.page == PageId::Sounds && page != PageId::Sounds) audition(-1);
     if (page != ui.page) {
         if (ui.copying == UiState::Copying::Bars) ui.stop_copying(); // Song left, by any key or pad: what was in hand there is put down (issue 129)
+        if (ui.page == PageId::MidiConfig || page == PageId::MidiConfig) ui.midi_learn_until = 0;
         push_back_stack(ui, page);
         ui.page = page;
         if (page == PageId::Roll) ui.roll_arm_told = false;
@@ -2829,14 +2833,14 @@ void Context::set_length(uint32_t ticks) {
     sync_pattern(ui.track, track().pattern);
 }
 
-// K1 turned below 1 bar: an empty pattern with no notes on another track in its sequence is Free again, a bar long
-// until a take sets its length (shell/free_length.h).
+// K1 turned below 1 bar: an empty pattern is Free again, a bar long until a take sets its length, whatever the other
+// tracks play (shell/free_length.h).
 void Context::set_free() {
     auto& p = pattern();
     unsigned bar = std::max(project.bar_ticks(track().pattern), 1u);
-    if (!free_offered(p, column_fit(project, patterns, ui.track).length)) return;
-    if (p.free && p.length == bar) return;
-    p.free = true;
+    if (!free_offered(p)) return;
+    if (p.free && p.free_alone && p.length == bar) return;
+    p.free = p.free_alone = true;
     p.length = bar;
     p.fit_lanes();
     sync_pattern(ui.track, track().pattern);
@@ -2846,7 +2850,7 @@ void Context::stop_growing(unsigned t, unsigned p) {
     if (free_take.track == int(t % track_count) && free_take.pattern == int(p % pattern_count)) free_take = {};
 }
 
-// Seq Record on an empty Free pattern. With notes on another track in its sequence, it takes the longest of them
+// Seq Record on an empty Free pattern. With notes on another track in its sequence (and Free not picked by hand), it takes the longest of them
 // and counts with that track; else it grows a bar at a time from the bar playing (free_tick()). An audio track's take
 // (D13-B) begins where its pattern comes round, a bar long until then: it grows from there, counted from its top.
 void Context::start_free(unsigned t, unsigned p, bool song, bool audio) {
@@ -2856,7 +2860,7 @@ void Context::start_free(unsigned t, unsigned p, bool song, bool audio) {
     if (!pat.is_free() || song) return;
     ColumnFit fit = column_fit(project, patterns, t);
     pat.free = false;
-    if (fit.length) {
+    if (fit.length && !pat.free_alone) {
         pat.length = fit.length;
         pat.fit_lanes();
         sync_pattern(t, p);
@@ -3242,7 +3246,7 @@ void Context::set_effect_param(unsigned n, unsigned slot, unsigned param, int va
 
 void Context::set_effect_key(unsigned n, unsigned slot, unsigned key) {
     auto& chain = project.chain(n);
-    if (n >= mix_chain_count || slot >= chain.size || !fx_keyable(chain.slots[slot].kind)) return;
+    if (n >= mix_chain_count || slot >= chain.size || !fx_key_takes(chain.slots[slot].kind)) return;
     if (key >= fx_keys || (fx_key_is_track(key) && n < track_count && key - 1 == n)) key = 0; // a track keyed by itself hears itself
     chain.slots[slot].key = uint8_t(key);
     send({Type::FxKey, uint8_t(n), 0, uint16_t(slot), int16_t(key)});
@@ -3572,6 +3576,12 @@ void Context::seq_record() {
     ui.rec_armed = !ui.rec_armed;
 }
 
+// Every note off; with the transport stopped, the plug-in effects' tails and loops end too (PluginRack::stop_tails()).
+void Context::all_off() {
+    send({Type::AllNotesOff, 255});
+    if (plugins && !host.playing()) plugins->stop_tails();
+}
+
 // Stop ends playback and recording together; Shift + Play carries on from here.
 void Context::stop() {
     if(host.playing()&&!host.song_playing()&&!perfTake.stopped&&perfTake.track<track_count&&
@@ -3582,7 +3592,7 @@ void Context::stop() {
     }
     if(morph.length){morph.to.mask=0;ui.perf.remaining=0;}
     if (stock_song() && host.playing() && host.song_playing()) ui.song_stopped = true; // the Song page keeps the step it stopped in
-    if (!host.playing()) send({Type::AllNotesOff, 255});
+    if (!host.playing()) all_off();
     else if (!host.song_playing()) ui.locate = uint32_t(std::max(host.position_of(ui.track), 0));
     ui.rec_armed = false;
     if (ui.recording) set_recording(false);
@@ -3610,7 +3620,13 @@ void Context::tap_tempo() {
     if (tap_count < 2) return;
     unsigned n = std::min<unsigned>(tap_count, unsigned(taps.size()));
     uint32_t first = taps[(tap_count - n) % taps.size()], last = taps[(tap_count - 1) % taps.size()];
-    if (last > first) set_tempo(int(600000.0 * (n - 1) / double(last - first) + 0.5));
+    if (last <= first) return;
+    set_tempo(int(600000.0 * (n - 1) / double(last - first) + 0.5));
+    // BPM per clip: whose tempo the taps moved (issue 214). The header shows the BPM, not that it is one clip's.
+    if (project.seq_tempo && !ui.tempo_locked && !stock_notices()) {
+        const unsigned now_at = tempo_now();
+        notice(ui::Icon::Metro, pattern_name(ui.lead_pattern) + " \xc2\xb7 " + std::to_string(now_at / 10) + "." + std::to_string(now_at % 10) + " BPM");
+    }
 }
 
 } // namespace rhythmer

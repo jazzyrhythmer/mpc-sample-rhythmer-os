@@ -284,6 +284,9 @@ struct Pattern {
     // Free length (shell/free_length.h): while it is empty, its first take sets its length, a bar at a time. K1 to
     // a number of bars, Half or Double Seq, or a launch that gives it a length turn it off.
     bool free = true;
+    // FREE picked by hand (K1 below 1 bar; issue 204): its first take grows beside the other tracks' notes too, where a
+    // pattern that is only new takes the longest of theirs. Counts only while the pattern is Free.
+    bool free_alone = false;
     RampPlan ramp_plan;                      // its ramps worked out for the audio thread (played_pattern())
     // Its tempo changes, by tick (EngineHost plays them while it leads, under BPM per pattern); Rhythmer sets none.
     std::vector<PatternTempo> tempos;
@@ -294,10 +297,11 @@ struct Pattern {
     bool empty() const { return (events.empty() || events.front().tick >= length) && !audio.used(); }
     // Free length counts only while the pattern is empty.
     bool is_free() const { return free && empty(); }
+    bool grows_alone() const { return is_free() && free_alone; }
     bool operator==(const Pattern& o) const {
         return length == o.length && division == o.division && events == o.events && motion == o.motion && lanes == o.lanes &&
                feel == o.feel && euclids == o.euclids && punches == o.punches && follow == o.follow && program == o.program &&
-               audio == o.audio && is_free() == o.is_free() && tempos == o.tempos;
+               audio == o.audio && is_free() == o.is_free() && grows_alone() == o.grows_alone() && tempos == o.tempos;
     }
     bool operator!=(const Pattern& o) const { return !(*this == o); }
     // The first event at or after `tick`.

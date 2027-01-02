@@ -8283,6 +8283,236 @@ unsigned midi_fx_jobs() {
     return failed;
 }
 
+// Raw controller messages through the actual Shell entry point, using a local simulated surface.
+// No real MIDI device and no card needed. This is part of --rhythmer-move-jobs.
+unsigned parameter_cc_midi_jobs() {
+    auto host = std::make_unique<EngineHost>();
+    auto owned = std::make_unique<Shell>(*host);
+    auto& shell = *owned;
+    unsigned failed = 0;
+    uint32_t now = 1000;
+    using B = SurfaceButton;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("MOVE_JOBS failed: parameter MIDI Learn, %s\n", what); ++failed; }
+    };
+    auto with = [&](auto&& what) { return shell.console(now, what); };
+    auto press = [&](B b) {
+        SurfaceEvent e; e.input.kind = SurfaceInput::Kind::Button; e.input.index = uint8_t(b);
+        e.input.pressed = true; shell.surface(e, now += 20);
+        e.input.pressed = false; shell.surface(e, now += 20);
+    };
+    auto pot = [&](unsigned k, int v) {
+        SurfaceEvent e; e.input.kind = SurfaceInput::Kind::Control;
+        e.input.index = uint8_t(unsigned(SurfaceControl::K1) + k); e.input.value = uint8_t(v);
+        shell.surface(e, now += 20);
+    };
+    const MidiPortInfo din {"test-din", "test", "DIN", "SerialMIDI", true, false, false};
+    const MidiPortInfo usb {"test-usb", "test", "USB", "USB-Audio", true, false, false};
+    auto message = [&](const MidiPortInfo& port, unsigned status, unsigned a, unsigned b, unsigned size = 3) {
+        MidiPacket packet; packet.size = size; packet.timestamp_ns = uint64_t(now += 20) * 1000000;
+        packet.bytes[0] = uint8_t(status); packet.bytes[1] = uint8_t(a); packet.bytes[2] = uint8_t(b);
+        shell.midi(port, packet, now);
+    };
+    auto pick_row = [&](unsigned row) {
+        with([&](Context& c) { c.open(PageId::MidiConfig); c.ui.midi_cursor = MidiPortRow; });
+        for (unsigned i = 0; i < midi_shown_index(row); ++i) {
+            SurfaceEvent e; e.input.kind = SurfaceInput::Kind::Control;
+            e.input.index = uint8_t(SurfaceControl::Wheel); e.input.delta = 1;
+            shell.surface(e, now += 20);
+        }
+        check(with([&](Context& c) { return c.ui.midi_cursor == row; }), "physical encoder selects exact MIDI row");
+        press(B::WheelPush);
+        check(with([](Context& c) { return c.midi_learning(); }), "Push starts learn");
+    };
+    check(std::string(midi_row_name(GlobalParameterLearnRow)) == "Learn global CC" &&
+          std::string(midi_row_name(FxBypassLearnRow)) == "Learn FX bypass CC" &&
+          std::string(midi_row_name(FixedParameterForgetRow)) == "Forget parameter CC", "global/bypass/forget row names");
+    auto value = [&] { return with([](Context& c) { return c.project.chain(0).slots[0].params[0]; }); };
+    with([](Context& c) {
+        load_sound(c.project.tracks[0], EngineKind::Sampler, 0);
+        load_sound(c.project.tracks[1], EngineKind::Sampler, 0);
+        c.select_track(0);
+        c.set_effect(0, 0, EffectKind::Filter);
+        c.set_effect(1, 0, EffectKind::Room);
+        c.open(PageId::Rack);
+        c.ui.fx_cursor[UiState::cursor_of(0)] = 0; c.ui.fx_row[UiState::cursor_of(0)] = 0;
+        c.ui.settings.knob_takeover = Takeover::Instant;
+        c.ui.settings.midi.port = MidiPort::External;
+        c.ui.settings.midi.in_channel = 0;
+    });
+    pot(0, 64);
+    check(with([](Context& c) { return c.last_parameter_cc_target.kind == FixedCcKind::LockedEffect; }), "physical cutoff captures absolute address");
+    pick_row(FixedParameterLearnRow);
+    const int before = value();
+    message(din, 0xb0, 70, 30);
+    check(with([](Context& c) {
+        const int n = c.ui.settings.parameter_cc.find_fixed(1, 70);
+        return n >= 0 && c.ui.settings.parameter_cc.fixed[unsigned(n)].target.kind == FixedCcKind::Effect;
+    }), "raw DIN learn retains legacy selected-track-relative kind");
+    check(value() == before, "learning does not jump the parameter");
+    now += 700;
+    with([](Context& c) { c.open(PageId::Patterns); });
+    message(din, 0xb0, 70, 127);
+    check(value() == 100, "named filter cutoff moves after switching away from FX page");
+    message(din, 0xb1, 70, 0);
+    check(value() == 100, "wrong channel does not move mapped cutoff");
+    const int others = with([](Context& c) { c.select_track(1); return c.project.chain(1).slots[0].params[0]; });
+    message(din, 0xb0, 70, 0);
+    check(with([&](Context& c) { return c.project.chain(1).slots[0].params[0] == others; }), "different effect on selected track stays intact");
+    with([](Context& c) { c.select_track(0); c.ui.settings.midi.port = MidiPort::Usb; });
+    pick_row(ParameterK2Row);
+    message(usb, 0xb2, 71, 20);
+    check(with([](Context& c) { return c.ui.settings.parameter_cc.find(3, 71) == 1; }), "raw USB learn, independent channel 3 CC 71");
+    now += 700;
+    with([](Context& c) { c.open(PageId::Rack); c.ui.fx_cursor[UiState::cursor_of(0)] = 0; c.ui.fx_row[UiState::cursor_of(0)] = 0; });
+    message(usb, 0xb2, 71, 127);
+    check(with([](Context& c) { return c.project.chain(0).slots[0].params[1] == 100; }), "contextual K2 turns filter resonance");
+    with([](Context& c) { c.ui.settings.midi.remote_channel = 3; c.ui.settings.midi.play_cc = 72; });
+    pick_row(ParameterK3Row);
+    message(usb, 0xb2, 72, 0);
+    check(with([](Context& c) { return c.ui.settings.parameter_cc.find(3, 72) < 0 && c.ui.settings.midi.play_cc == 72; }), "Remote transport release CC cannot be stolen");
+    now += 700;
+    pick_row(FixedParameterForgetRow);
+    message(usb, 0xb0, 70, 12);
+    check(with([](Context& c) { return c.ui.settings.parameter_cc.find_fixed(1, 70) < 0; }), "Forget unmaps the moved named CC");
+    now += 700;
+    with([](Context& c) { c.open(PageId::Patterns); });
+    message(usb, 0xb0, 70, 0);
+    check(value() == 100, "unlearned CC no longer edits filter");
+    message(usb, 0x90, 36, 100);
+    check(with([](Context& c) { return c.midi_held[0].test(36); }), "ordinary note still plays");
+    message(usb, 0x80, 36, 0);
+    check(with([](Context& c) { return !c.midi_held[0].test(36); }), "ordinary note-off still releases");
+    message(usb, 0xb0, 1, 93);
+    check(with([](Context& c) { return c.track().wheel == 93; }), "mod wheel still has its ordinary job");
+    with([](Context& c) { c.ui.settings.midi.sync_in = MidiSync::Clock; });
+    message(usb, 0xf8, 0, 0, 1);
+    check(with([&](Context& c) { return c.ui.midi_in_at == now; }), "clock message still reaches MIDI input");
+    // Global learn locks track/chain and slot, without changing selected track, page or MOD capture.
+    auto fxpage = [&](PageId page, unsigned chain) {
+        with([&](Context& c) {
+            c.set_effect(chain, 0, EffectKind::Filter);
+            c.open(page);
+            c.ui.fx_cursor[UiState::cursor_of(chain)] = 0;
+            c.ui.fx_row[UiState::cursor_of(chain)] = 0;
+        });
+    };
+    auto cutoff = [&](unsigned chain) { return with([&](Context& c) { return c.project.chain(chain).slots[0].params[0]; }); };
+    auto learns_global = [&](unsigned cc, unsigned chain) {
+        pot(0, 40);
+        const int old = cutoff(chain);
+        pick_row(GlobalParameterLearnRow);
+        message(usb, 0xb0, cc, 32);
+        check(with([&](Context& c) {
+            const int n = c.ui.settings.parameter_cc.find_fixed(1, cc);
+            return n >= 0 && c.ui.settings.parameter_cc.fixed[unsigned(n)].target.kind == FixedCcKind::LockedEffect &&
+                c.ui.settings.parameter_cc.fixed[unsigned(n)].target.slot == locked_cc_slot(chain, 0);
+        }), "global learn stores exact chain and slot");
+        check(cutoff(chain) == old, "global learn does not jump target");
+        now += 700;
+    };
+    with([](Context& c) { c.select_track(0); c.set_effect(1, 0, EffectKind::Filter); });
+    fxpage(PageId::Rack, 0);
+    learns_global(74, 0);
+    with([](Context& c) { c.select_track(1); c.open(PageId::Motion); c.ui.learn_lane = 12; c.ui.learn_track = 5; });
+    const int track1before = cutoff(1);
+    message(usb, 0xb0, 74, 127);
+    check(cutoff(0) == 100 && cutoff(1) == track1before, "locked T1 FX changes only T1 while T2 selected");
+    check(with([](Context& c) {
+        return c.ui.track == 1 && c.ui.page == PageId::Motion && c.ui.learn_lane == 12 && c.ui.learn_track == 5;
+    }), "visible track, page and physical MOD capture remain unchanged");
+    with([](Context& c) { c.ui.menu = 1; });
+    message(usb, 0xb0, 74, 0);
+    check(cutoff(0) == 100, "global CC paused during modal menu");
+    with([](Context& c) { c.ui.menu = 0; c.prints.freeze[0].state = FreezeState::Frozen; c.prints.freeze[0].tap = PrintTap::PostFx; });
+    message(usb, 0xb0, 74, 0);
+    check(cutoff(0) == 100 && with([](Context& c) { return c.ui.ask == UiState::Ask::None; }), "frozen T1 print protected without an intrusive prompt");
+    with([](Context& c) { c.prints.freeze[0] = {}; c.open(PageId::Patterns); });
+    message(usb, 0xb0, 74, 0);
+    check(cutoff(0) == 0 && cutoff(1) == track1before, "global T1 control resumes after modal or freeze");
+    fxpage(PageId::Master, master_chain);
+    learns_global(75, master_chain);
+    with([](Context& c) { c.select_track(1); c.open(PageId::Song); });
+    message(usb, 0xb0, 75, 127);
+    check(cutoff(master_chain) == 100 && cutoff(0) == 0 && cutoff(1) == track1before, "master effect changes globally without touching track FX");
+    with([](Context& c) { c.ui.sends_bus = 0; });
+    fxpage(PageId::Bus, bus_chain(0));
+    learns_global(76, bus_chain(0));
+    with([](Context& c) { c.select_track(0); c.open(PageId::Stage); });
+    message(usb, 0xb0, 76, 127);
+    check(cutoff(bus_chain(0)) == 100 && cutoff(master_chain) == 100 && cutoff(0) == 0, "bus A effect is independent of track and master");
+    with([](Context& c) { c.open(PageId::Project); });
+    message(usb, 0xb0, 75, 0);
+    check(cutoff(master_chain) == 100, "global control suspended in project browser");
+    pick_row(FixedParameterForgetRow);
+    message(usb, 0xb0, 75, 32);
+    check(with([](Context& c) { return c.ui.settings.parameter_cc.find_fixed(1, 75) < 0 && c.ui.settings.parameter_cc.find_fixed(1, 74) >= 0; }),
+        "forget removes just the chosen global assignment");
+    now += 700;
+    with([](Context& c) { c.open(PageId::Patterns); });
+    message(usb, 0xb0, 75, 0);
+    check(cutoff(master_chain) == 100, "forgotten master control no longer acts");
+    // Dedicated Momentary CC pad mappings: learn an exact FX slot, then every nonzero
+    // press toggles; the zero release does nothing. Test both physical MUTE and parameter capture.
+    auto bypass = [&](unsigned chain) { return with([&](Context& c) { return c.project.chain(chain).slots[0].bypass; }); };
+    with([](Context& c) { c.select_track(0); c.open(PageId::Rack); c.ui.fx_cursor[UiState::cursor_of(0)] = 0; c.ui.fx_row[UiState::cursor_of(0)] = 0; });
+    press(B::Mute);
+    check(with([](Context& c) { return c.last_parameter_cc_target.name == 0x4658425950415353ull; }), "MPC MUTE identifies the actual FX bypass slot");
+    const bool start_bypass = bypass(0), other_bypass = bypass(1);
+    pick_row(FxBypassLearnRow);
+    with([](Context& c) { c.open(PageId::Stage); c.open(PageId::MidiConfig); });
+    message(usb, 0xb9, 81, 127);
+    check(with([](Context& c) { return !c.midi_learning() && c.ui.settings.parameter_cc.find_fixed(10,81)<0; }),
+          "leaving MIDI via a shortcut cancels learning even after immediate re-entry");
+    pick_row(FxBypassLearnRow);
+    message(usb, 0xb9, 80, 0);
+    check(with([](Context& c) { return c.midi_learning() && c.ui.settings.parameter_cc.find_fixed(10,80) < 0; }), "FX learn ignores zero release");
+    message(usb, 0xb9, 80, 127);
+    check(bypass(0) == start_bypass, "learning the FX pad does not toggle the effect");
+    check(with([](Context& c) {
+        const int n = c.ui.settings.parameter_cc.find_fixed(10, 80);
+        return n >= 0 && c.ui.settings.parameter_cc.fixed[unsigned(n)].target.name == 0x4658425950415353ull;
+    }), "FX bypass is stored separately from continuous cutoff");
+    now += 700;
+    with([](Context& c) { c.select_track(1); c.open(PageId::Patterns); });
+    message(usb, 0xb9, 80, 127);
+    check(bypass(0) != start_bypass && bypass(1) == other_bypass, "first MPK pad press toggles T1 FX, not currently selected T2");
+    const bool first_bypass = bypass(0);
+    message(usb, 0xb9, 80, 0);
+    check(bypass(0) == first_bypass, "release does not toggle T1 FX");
+    message(usb, 0xb9, 80, 37); // another positively-valued press, even a soft hit
+    check(bypass(0) == start_bypass && bypass(1) == other_bypass, "second press toggles T1 FX back");
+    message(usb, 0xb9, 80, 0);
+    check(with([](Context& c) { return c.ui.track == 1 && c.ui.page == PageId::Patterns; }), "FX pad leaves selected track and page alone");
+    with([](Context& c) { c.prints.freeze[0].state=FreezeState::Frozen; c.prints.freeze[0].tap=PrintTap::PostFx; });
+    message(usb, 0xb9, 80, 127);
+    check(bypass(0)==start_bypass && with([](Context& c) { return c.ui.ask==UiState::Ask::None; }), "FX pad does not alter a protected frozen chain");
+    message(usb, 0xb9, 80, 0);
+    with([](Context& c) { c.prints.freeze[0]={}; c.open(PageId::Master); c.ui.fx_cursor[UiState::cursor_of(master_chain)]=0; c.ui.fx_row[UiState::cursor_of(master_chain)]=0; });
+    pot(0, 60);
+    pick_row(FxBypassLearnRow);
+    message(usb, 0xb9, 81, 127);
+    now += 700;
+    const bool master0=bypass(master_chain), bus0=bypass(bus_chain(0));
+    with([](Context& c) { c.select_track(0); c.open(PageId::Song); });
+    message(usb, 0xb9, 81, 127); message(usb, 0xb9, 81, 0);
+    check(bypass(master_chain)!=master0 && bypass(bus_chain(0))==bus0 && bypass(0)==start_bypass, "master MPK pad toggles global master FX only");
+    with([](Context& c) { c.ui.sends_bus=0; c.open(PageId::Bus); c.ui.fx_cursor[UiState::cursor_of(bus_chain(0))]=0; c.ui.fx_row[UiState::cursor_of(bus_chain(0))]=0; });
+    pot(0, 30);
+    pick_row(FxBypassLearnRow);
+    message(usb, 0xb9, 82, 127);
+    now += 700;
+    const bool master1=bypass(master_chain);
+    with([](Context& c) { c.open(PageId::Stage); });
+    message(usb, 0xb9, 82, 127); message(usb, 0xb9, 82, 0);
+    check(bypass(bus_chain(0))!=bus0 && bypass(master_chain)==master1, "bus MPK pad toggles bus FX independently");
+    with([](Context& c) { c.open(PageId::Project); });
+    message(usb, 0xb9, 81, 127); message(usb, 0xb9, 81, 0);
+    check(bypass(master_chain)==master1, "FX pad suppressed on project browser");
+    if (!failed) std::puts("Parameter MIDI Learn global dispatch ok");
+    return failed;
+}
+
 // Stage's MIDI FX page by the MPC's own keys on a real shell (shell/note_fx_view.h, pages/note_fx_page.cpp).
 unsigned note_fx_presses() {
     auto owned_host = std::make_unique<EngineHost>();
@@ -11415,6 +11645,7 @@ int move_jobs() {
     failed += undo_jobs();
     failed += midi_fx_jobs();
     failed += frozen_clip_jobs();
+    failed += parameter_cc_midi_jobs();
     failed += note_fx_presses();
     failed += note_fx_plugins();
     failed += screen_first_frame();
@@ -12123,6 +12354,7 @@ std::optional<int> run_tool(int argc, char** argv) {
         return companion_render(argv[2], argv[3], argc == 5 ? argv[4] : nullptr);
     if (argc == 2 && !std::strcmp(argv[1], "--rhythmer-console-check")) return console_check();
     if (argc == 2 && !std::strcmp(argv[1], "--rhythmer-console-jobs")) return console_jobs();
+    if (argc == 2 && !std::strcmp(argv[1], "--rhythmer-midi-learn-check")) return parameter_cc_midi_jobs() ? 1 : 0;
     if (argc == 2 && !std::strcmp(argv[1], "--rhythmer-move-jobs")) return move_jobs();
     if (argc == 2 && !std::strcmp(argv[1], "--rhythmer-record-notes")) return record_notes_check();
     if (argc == 4 && !std::strcmp(argv[1], "--rhythmer-get-more")) return get_more_check(argv[2], argv[3]);

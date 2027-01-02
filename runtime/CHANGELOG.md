@@ -1,6 +1,38 @@
 # Changelog
 
-Changes in Rhythmer for the Akai MPC Sample. Install and update steps, and the notes of earlier versions, are on the [releases page](https://github.com/keremimo/melodee-sample/releases).
+## RHYTHMER OS 0.6.0 candidate
+
+MIDI Learn for contextual controls, selected and fixed targets, and momentary FX bypass. Contributed by [righteousbanana](https://github.com/righteousbanana94).
+
+### Integrated changes from Melodee by Kerem Kiliç
+
+## 1.1.0 (2026-12-22)
+
+### New
+
+- **Plug-in effects hear a sidechain.** A plug-in effect with a sidechain input has one more page after its own, **SIDECHAIN**, with **KEY** on **K1**: **Off**, a track 1-16 or a bus A-D. What keys it plays into that input, as a keyed Compressor hears its key, so a dynamic EQ on track 3 can follow the kick on track 1. This works with CLAP plug-ins (their second audio input) and VST2 effects with four inputs (inputs 3 and 4), 32-bit ones too. VST3 and LV2 plug-ins do not get it yet.
+
+### Fixed
+
+- **A loop held in a plug-in effect plays on.** With nothing played into it, an effect such as MoodRing was put to sleep in the first gap of its loop longer than half a second, and the loop stayed silent. An effect that does not report how long it rings now stays awake for 2 minutes after its last sound, and one that reports a longer tail than 10 seconds, such as Driftz or Springz, keeps all of it.
+- **STOP ends the tails of plug-in effects.** Press **STOP** while stopped, and loops, echoes and reverbs in plug-in effects fade out at once and are cleared. **MIDI panic** does the same. Schwung effects fall silent, but cannot be cleared.
+
+## 1.0.4 (2026-12-20)
+
+### New
+
+- **FREE beside other tracks.** On an empty clip, turn **K1** below 1 bar to record it Free, also while other tracks play clips with notes. The take grows from the bar that is playing. A new clip still starts at the length of the longest one playing (#204).
+
+### Changed
+
+- **Roll shows a kit's pads in their own colours.** Pads without a sample are dark, as on Stage. A note on the cursor's step is bright, and the note in focus is white (#215).
+
+### Fixed
+
+- **NEXT and PREV stay with the scene.** With Scenes on, they now stop at an empty clip that a scene keeps beside other tracks' clips with notes. Before, the track passed over it and played a clip of another scene, or its own clip again. It is now silent there until you launch a scene or a clip. The scene in hand follows the tracks that play (#212).
+- **Tap Tempo shows whose BPM it changes.** With **BPM per clip** on, tapping now shows the clip and its BPM, for example **A2 · 128.5 BPM** (#214).
+- **An iPhone's pairing is kept on the card**, in `Rhythmer/iPhone`. Before, it was on the MPC's internal storage, in `/data/melodee-iphone`. Tap **Trust** on the phone once more after this update.
+
 
 ## Melodee 0.9.1 integration
 ## 0.13.2 (2026-12-08)

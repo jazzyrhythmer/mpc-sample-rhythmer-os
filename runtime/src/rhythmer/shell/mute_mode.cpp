@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "rhythmer/shell/mute_mode.h"
 #include "rhythmer/shell/bindings.h"
+#include "rhythmer/shell/parameter_cc_binding.h"
 #include "rhythmer/shell/mixer_channels.h"
 #include "rhythmer/shell/looper_jobs.h"
 #include "rhythmer/shell/note_fx_view.h"
@@ -43,6 +44,9 @@ bool mute_effect(Context& c) {
     const auto& fx = c.project.chain(unsigned(chain));
     const unsigned slot = c.ui.fx_cursor[UiState::cursor_of(unsigned(chain))];
     if (slot >= fx.count()) return false; // the plus: the latch, as anywhere
+    // A physical FX MUTE tap also selects that exact slot for the dedicated MIDI pad bypass learner.
+    // Incoming learned pad messages use toggle_bypass directly and never overwrite this physical target.
+    c.last_parameter_cc_target = locked_cc_bypass_capture(c.project, unsigned(chain), slot);
     c.toggle_bypass(unsigned(chain), slot);
     const auto& s = fx.slots[slot];
     c.notice(ui::Icon::Power, notice_name(effect_info(EffectKind(s.kind)).name) + (s.bypass ? " off" : " on"));

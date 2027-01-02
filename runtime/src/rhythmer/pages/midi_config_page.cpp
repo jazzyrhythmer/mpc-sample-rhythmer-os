@@ -50,7 +50,8 @@ void draw(Paint& p, const Snapshot& s) {
         if (row == TrackChannelRow || row == TrackInRow) value = "T" + juce::String(s.ui.track + 1) + "  " + value;
         if (row == CvDivisionRow && s.ui.settings.midi.cv_out) value += "  (" + juce::String(s.ui.settings.midi.cv_ppqn()) + " PPQN)";
         if (row == PanicRow) value = r.current ? "PUSH" : "";
-        if (midi_row_learns(row) && s.ui.midi_learn_until && s.now < s.ui.midi_learn_until && s.ui.midi_learn_row == row) value = "Learning";
+        if ((midi_row_learns(row) || midi_row_parameter_learns(row)) && s.ui.midi_learn_until && s.now < s.ui.midi_learn_until && s.ui.midi_learn_row == row) value = "Learning";
+        if (midi_row_parameter_learns(row) && r.current && value == "Off") value = "Off / PUSH";
         r.value = value;
         list_row(p, x, y, w, r);
     }
@@ -62,15 +63,17 @@ void draw(Paint& p, const Snapshot& s) {
 
 void wheel(Context& c, int delta) {
     const int n = std::clamp(int(midi_shown_index(c.ui.midi_cursor % MidiRows)) + delta, 0, int(midi_rows_shown) - 1);
-    c.ui.midi_cursor = uint8_t(midi_shown_row(unsigned(n)));
+    const unsigned row = midi_shown_row(unsigned(n));
+    if (row != c.ui.midi_cursor) c.ui.midi_learn_until = 0;
+    c.ui.midi_cursor = uint8_t(row);
 }
 void push(Context& c) { // MIDI Panic, and Learn on the Remote CC rows; the others are K1's
     if (c.ui.midi_cursor == PanicRow) c.midi_panic();
-    else if (midi_row_learns(c.ui.midi_cursor)) c.midi_learn(c.ui.midi_cursor);
+    else if (midi_row_learns(c.ui.midi_cursor) || midi_row_parameter_learns(c.ui.midi_cursor)) c.midi_learn(c.ui.midi_cursor);
 }
 void nudge(Context& c, int way) { if (c.ui.midi_cursor < PanicRow) c.change_midi(c.ui.midi_cursor, way); }
 void soft(Context& c, int key) {
-    if (key == 0) c.back();
+    if (key == 0) { c.ui.midi_learn_until = 0; c.back(); }
 }
 } // namespace
 

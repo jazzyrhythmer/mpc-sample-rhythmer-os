@@ -314,6 +314,12 @@ public:
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
+    // The patterns of a track that scenes keep beside another track's notes (shell/sequences.h scene_clips()): NEXT and
+    // PREV stop at one of them without notes too, so the track stays with the others (issue 212). None: as set by load.
+    void set_scene_clips(unsigned track, const PatternSet& clips) {
+        for (unsigned w = 0; w < scene_clips_now[0].size(); ++w)
+            scene_clips_now[track % track_count][w].store(((clips >> (w * 64)) & PatternSet(~0ull)).to_ullong(), std::memory_order_relaxed);
+    }
     // The tracks with a launch waiting for its bar as of the last block (a bit each), the pattern playing launched again too (issue 195).
     uint32_t launches_waiting() const { return launch_waits_now.load(std::memory_order_relaxed); }
     // Issue 40: the tracks whose mute or solo waits for its step (Rec quantize's Q, a bit each), and a kit track's
@@ -1496,6 +1502,7 @@ private:
     std::atomic<unsigned> live_on {0};
     std::atomic<unsigned> kept_on {0}; // pad-fx C
     std::array<std::atomic<uint32_t>, track_count> follows_now {}; // roadmap P5
+    std::array<std::array<std::atomic<uint64_t>, (pattern_count + 63) / 64>, track_count> scene_clips_now {}; // set_scene_clips()
     std::atomic<uint32_t> stopped_now {0};
     std::atomic<uint32_t> launch_waits_now {0};
     std::atomic<uint32_t> mute_waits_now {0};

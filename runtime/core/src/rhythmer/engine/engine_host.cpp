@@ -2417,7 +2417,13 @@ void EngineHost::run_chain(unsigned chain, float* left, float* right, unsigned f
         if (effect.kind() == EffectKind::Plugin) { // the rack's plug-in for the entry it names; none yet: through
             quiet = false; why = 'p'; // a plug-in rests by its own gate
             auto* runner = runner_of(unsigned(effect.param(0)));
-            if (runner && !effect.bypassed()) runner->render(left, right, frames);
+            if (runner && !effect.bypassed()) {
+                const float* kl = nullptr; // its sidechain: what keys it, as a keyed Compressor hears it (key_buffers())
+                const float* kr = nullptr;
+                if (const unsigned key = fx_key[chain][k]; key && key < fx_key_count) key_buffers(chain, key, kl, kr);
+                runner->set_key(kl, kr);
+                runner->render(left, right, frames);
+            }
             continue;
         }
         if (!quiet) { effect.process(left, right, frames); continue; }
@@ -2582,7 +2588,7 @@ void EngineHost::plan_keys() {
         for (unsigned k = 0; k < max_slots; ++k) {
             if (fx[n][k].kind() == EffectKind::None) break;
             unsigned key = fx_key[n][k];
-            if (!key || !fx_keyable(uint8_t(fx[n][k].kind()))) continue;
+            if (!key || !fx_key_takes(uint8_t(fx[n][k].kind()))) continue;
             key_sources |= 1u << (key - 1); // tracks 0-15, buses 16-19, submixes 20-27
             if (n < track_count && fx_key_is_track(key) && key - 1 != n) keyed_track[n] = true;
         }
@@ -3218,7 +3224,8 @@ void EngineHost::leave_pattern(unsigned t, unsigned to) {
 }
 
 // Its follow action comes, on this tick: another of the track's patterns from its top (one with notes, or a silent one
-// with a follow action of its own: issue 190), the same again, or the track stops (silent until a launch or Play). The
+// with a follow action of its own: issue 190; NEXT and PREV: or one a scene keeps beside other tracks' notes: issue
+// 212), the same again, or the track stops (silent until a launch or Play). The
 // shell follows by follows_of().
 void EngineHost::follow(unsigned t) {
     auto& slot = slots[t % track_count];
@@ -3226,6 +3233,9 @@ void EngineHost::follow(unsigned t) {
     slot.follow_do = 0;
     PatternSet filled;
     for (unsigned p = 0; p < pattern_count; ++p) if (!patterns[t][p]->empty() || patterns[t][p]->follow.on()) filled.set(p);
+    if (action == unsigned(FollowAction::Next) || action == unsigned(FollowAction::Previous))
+        for (unsigned p = 0; p < pattern_count; ++p)
+            if (scene_clips_now[t][p / 64].load(std::memory_order_relaxed) >> (p % 64) & 1) filled.set(p);
     int to = follow_target(action, slot.pattern, filled, dice, slot.before);
     follows_now[t].store(follows_now[t].load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     if (to < 0) { stop_track(t); return; } // STOP

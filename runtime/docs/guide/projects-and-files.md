@@ -235,6 +235,8 @@ firmware 1.3.0.12; on firmware 1.4 it does not start.
 | `Rhythmer/Cache/` | Decoded instrument samples, and long MP3, FLAC, Ogg and AIFF samples as WAV. Safe to delete: Rhythmer makes them again. |
 | `Rhythmer/Plugins/` | VST3, LV2, CLAP and VST2 plug-ins |
 | `Rhythmer/Plugin Data/` | Plug-in settings and presets |
+| `Rhythmer/iPhone/` | What pairs the MPC with an iPhone for its internet. Delete it to forget every phone. |
+| `Rhythmer/Schwung/` | Schwung modules, their presets and what they save (see [Where modules keep their files](plug-ins.md#where-modules-keep-their-files)) |
 | `Rhythmer/Crashes/` | Crash reports, one file a crash (see [Troubleshooting](exit-and-troubleshooting.md#troubleshooting)) |
 | `Rhythmer/SysEx/` | `.syx` files for MIDI tracks |
 | `Rhythmer/settings` | Rhythmer's settings |
@@ -265,6 +267,61 @@ four tabs:
 
 Uploads wait while the card is on a computer with SD card access. When
 Rhythmer stops, the MPC's own web page comes back.
+
+### A USB Ethernet adapter
+
+A USB Ethernet adapter puts the MPC on your network and online: **Get
+more**, on the MPC and on the web page, downloads without a computer, and any
+computer, phone or tablet on the network can open the web page.
+
+1. Put the adapter in a powered USB hub and the hub in the MPC's USB-C
+   port. The port gives no power.
+2. Connect the adapter to your router with a network cable.
+3. In **Settings** > **SYSTEM**, set **USB HOST** to **On**.
+4. Wait until **NETWORK** shows an address. Push the encoder on it: the
+   page shows the address and a **PIN**.
+5. Open **http://rhythmer.local** or **http://** and that address on a
+   device on the same network, and type the PIN.
+
+![NETWORK: the address and the PIN](../images/screens/network.png)
+
+The browser stays signed in until the MPC restarts or you press **B3
+NEW PIN**. The PIN is another one at each start. After five wrong PINs no
+one can sign in for a minute.
+
+The page is plain HTTP: someone who can read your network's traffic can
+read the PIN too. Use the adapter on a network you trust.
+
+While USB HOST is On, USB audio, MIDI and file sharing to a computer are
+off. Tried with a Realtek adapter (the `r8152` driver) on
+firmware 1.3.
+
+### An iPhone's internet
+
+An iPhone that shares its internet over USB (**Personal Hotspot**) puts the
+MPC online without a router or a computer. Downloads use the phone's mobile
+data.
+
+1. Put a powered USB hub in the MPC's USB-C port and the iPhone in the hub,
+   with its own cable. An iPhone straight in the MPC does not work: the port
+   gives no power.
+2. In **Settings** > **SYSTEM**, set **USB HOST** to **On**.
+3. On the iPhone, open **Settings** > **Personal Hotspot** and turn on
+   **Allow Others to Join**.
+4. When **NETWORK** shows **Tap Trust on the iPhone**, unlock the phone, tap
+   **Trust** and type its passcode. The MPC remembers it: the next time the
+   phone connects on its own.
+5. Wait until **NETWORK** shows an address.
+
+**Turn on Personal Hotspot** means that step 3 is missing. If you tapped
+**Don't Trust**, unplug the phone and plug it in again.
+
+The web page asks for the **PIN** here too, as with a USB Ethernet adapter.
+With both in the hub, Rhythmer shows the adapter's address.
+
+The card remembers the phone, in `Rhythmer/iPhone`, so you tap **Trust** once.
+The files there are keys to the phone: delete the folder before you give the
+card to someone else.
 
 ## Update Rhythmer
 

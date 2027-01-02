@@ -8,6 +8,7 @@
 #include "rhythmer/engine/click_sounds.h"
 #include "rhythmer/model/input_config.h"
 #include "rhythmer/model/midi_config.h"
+#include "rhythmer/shell/parameter_cc.h"
 #include "rhythmer/ui/faces.h"
 #include "rhythmer/ui/palettes.h"
 #include "rhythmer/shell/screensaver.h"
@@ -233,7 +234,8 @@ struct Settings {
     }
     InputConfig input;        // Input Config: what Sample Record and Audio Recall hear (parity phase 6)
     SamplingPrefs sampling;   // how Audio Recall cuts the ring, and when a Free take ends on its own
-    MidiConfig midi;          // MIDI Config (Shift + Pad 8, parity phase 9)
+    MidiConfig midi; // MIDI Config (Shift + Pad 8)
+    ParameterCcMap parameter_cc; // learned absolute external knobs, separate channels from Remote
     bool scale_keys = false;  // MIDI Config's Scale on white keys: MIDI in's white keys play the scale (shell/scale_keys.h)
     // The stock app's 16 Levels (app_profile stock_levels): its scale (core model/scales.h stock_scales(), 0 Chromatic)
     // and the pad of the sample's own pitch (0-15, pad 4), its settings file's SixteenLevelsScale and
@@ -637,6 +639,9 @@ struct Settings {
         if (name_words[0]) out << "name_words=" << name_words.data() << '\n';
         if (name_abc) out << "name_abc=1\n";
         write_midi_config(out, midi);
+        for (unsigned n = 0; n < parameter_cc.keys.size(); ++n)
+            if (parameter_cc.keys[n]) out << "parameter_cc" << n << '=' << parameter_cc.keys[n] << '\n';
+        parameter_cc.write_fixed(out);
         for (unsigned e = 0; e < engines; ++e) {
             if (favourites[e].none()) continue;
             out << "favourites" << e << '=';
@@ -648,6 +653,7 @@ struct Settings {
         return out.str();
     }
     void read(const std::string& text) {
+        parameter_cc = {}; // old settings files have no mappings; a reload must not keep stale ones
         std::istringstream in(text);
         std::string line;
         int pickup = -1;          // the old row, read only when the file has none of the new ones
@@ -764,6 +770,12 @@ struct Settings {
             else if (key == "stock_fader_on") stock_fader_on = value != 0;
             else if (key == "stock_fader_target") stock_fader_target = uint8_t(std::clamp(value, 0, 6));
             else if (key == "stock_levels_origin") stock_levels_origin = uint8_t(std::clamp(value, 0, 15));
+            else if (key == "fixed_parameter_cc") parameter_cc.read_fixed(line.substr(eq + 1));
+            else if (key.size() == 13 && key.rfind("parameter_cc", 0) == 0 && key.back() >= '0' && key.back() <= '7') {
+                const std::string digits = line.substr(eq + 1);
+                if (!digits.empty() && digits.size() <= 4 && digits.find_first_not_of("0123456789") == std::string::npos)
+                    parameter_cc.set(unsigned(key.back() - '0'), unsigned(value));
+            }
             else if (read_midi_config(midi, key, value)) {}
             else if (key.rfind("favourites", 0) == 0) { // favourites3=0,4,12
                 unsigned e = unsigned(std::atoi(key.c_str() + 10));
